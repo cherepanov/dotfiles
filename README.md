@@ -6,7 +6,18 @@ Personal configs and small system scripts.
 
 | Path | Description |
 |------|-------------|
-| `bin/` | Standalone scripts you can run or symlink into `~/bin`. |
+| `bin/` | Installers and standalone scripts. |
+| `etc/` | Templates installed under `/etc` by `bin/*` helpers. |
+
+## Lid close → suspend (COSMIC / dock)
+
+`logind` ignores the lid switch; **udev** runs `systemctl suspend` on lid close so **cosmic-comp**’s `handle-lid-switch` inhibitor does not block suspend with external displays.
+
+```bash
+sudo ~/dotfiles/bin/install-lid-suspend.sh
+```
+
+Files: `etc/systemd/logind.conf.d/50-lid-suspend.conf`, `etc/udev/rules.d/71-lid-suspend.rules`.
 
 ## `bin/tb-wakeup-off.sh`
 
@@ -19,8 +30,9 @@ Touches ACPI wake names (`TXHC`, `TDM0/1`, `TRP*`) and PCI `power/wakeup` for `0
 ```bash
 git clone git@github.com:cherepanov/dotfiles.git ~/dotfiles
 chmod +x ~/dotfiles/bin/tb-wakeup-off.sh
-# optional convenience link:
-ln -sf ~/dotfiles/bin/tb-wakeup-off.sh ~/tb-wakeup-off.sh
+chmod +x ~/dotfiles/bin/reinstall-tb-wakeup-service.sh
+# if you previously used ~/tb-wakeup-off.sh with permanent mode:
+sudo ~/dotfiles/bin/reinstall-tb-wakeup-service.sh
 ```
 
 ### Usage

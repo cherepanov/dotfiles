@@ -1,0 +1,2 @@
+# Always suspend on lid close (bypasses cosmic-comp logind inhibitor).
+ACTION=="change", SUBSYSTEM=="input", ENV{ID_INPUT_SWITCH}=="1", ENV{SW_LID}=="0", RUN+="/bin/systemd-run --no-block --unit=lid-close-suspend systemctl suspend"
