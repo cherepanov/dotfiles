@@ -7,6 +7,7 @@ Personal configs and small system scripts.
 | Path | Description |
 |------|-------------|
 | `bin/` | Installers and standalone scripts. |
+| `bash/` | Interactive `bashrc` (+ README; not auto-installed). |
 | `etc/` | Templates installed under `/etc` by `bin/*` helpers. |
 
 ## Lid close → suspend (COSMIC / dock)

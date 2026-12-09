@@ -1,0 +1,192 @@
+# Personal interactive bash config (dotfiles).
+# Install: ln -sf ~/dotfiles/bash/bashrc ~/.bashrc  (back up existing first)
+#
+# Distro skel omitted: colored PS1, xterm title, dircolors/ls, lesspipe,
+# alert alias, debian_chroot — covered by starship + lsd + bat instead.
+
+# --- Guard: interactive shells only ---
+case $- in
+	*i*) ;;
+	*) return ;;
+esac
+
+# --- History & window size (minimal useful baseline) ---
+HISTCONTROL=ignoreboth
+shopt -s histappend
+HISTSIZE=1000
+HISTFILESIZE=2000
+shopt -s checkwinsize
+
+# --- Programmable completion (system bash-completion) ---
+if ! shopt -oq posix; then
+	if [ -f /usr/share/bash-completion/bash_completion ]; then
+		# shellcheck source=/dev/null
+		. /usr/share/bash-completion/bash_completion
+	elif [ -f /etc/bash_completion ]; then
+		# shellcheck source=/dev/null
+		. /etc/bash_completion
+	fi
+fi
+
+# --- PATH: cargo, opt, bun, opencode, mimocode ---
+export PATH="${PATH}:${HOME}/.cargo/bin:${HOME}/opt/bin:${HOME}/opt"
+export BUN_INSTALL="${HOME}/.bun"
+export PATH="${BUN_INSTALL}/bin:${PATH}"
+export PATH="${HOME}/.opencode/bin:${PATH}"
+export PATH="${HOME}/.mimocode/bin:${PATH}"
+
+# --- CDPATH: jump into projects with bare `cd name` ---
+CDPATH=${CDPATH:-}:${HOME}/projects/
+
+# --- nvm (Node version manager) ---
+export NVM_DIR="${HOME}/.nvm"
+if [ -s "${NVM_DIR}/nvm.sh" ]; then
+	# shellcheck source=/dev/null
+	. "${NVM_DIR}/nvm.sh"
+fi
+if [ -s "${NVM_DIR}/bash_completion" ]; then
+	# shellcheck source=/dev/null
+	. "${NVM_DIR}/bash_completion"
+fi
+
+# --- Prompt: starship ---
+if command -v starship >/dev/null 2>&1; then
+	eval "$(starship init bash)"
+fi
+
+# --- History search: mcfly ---
+if command -v mcfly >/dev/null 2>&1; then
+	eval "$(mcfly init bash)"
+fi
+
+# --- Yandex Cloud CLI (PATH + completion) ---
+if [ -f "${HOME}/yandex-cloud/path.bash.inc" ]; then
+	# shellcheck source=/dev/null
+	. "${HOME}/yandex-cloud/path.bash.inc"
+fi
+if [ -f "${HOME}/yandex-cloud/completion.bash.inc" ]; then
+	# shellcheck source=/dev/null
+	. "${HOME}/yandex-cloud/completion.bash.inc"
+fi
+
+# --- JetBrains IDE VM options (3rd-party helper) ---
+___MY_VMOPTIONS_SHELL_FILE="${HOME}/.jetbrains.vmoptions.sh"
+if [ -f "${___MY_VMOPTIONS_SHELL_FILE}" ]; then
+	# shellcheck source=/dev/null
+	. "${___MY_VMOPTIONS_SHELL_FILE}"
+fi
+unset ___MY_VMOPTIONS_SHELL_FILE
+
+# --- Aliases: listing (lsd) & directory up ---
+alias ls='lsd'
+alias l='ls -l'
+alias la='ls -a'
+alias lla='ls -la'
+alias lt='ls --tree'
+
+alias '..'='cd ..'
+alias '...'='cd ../..'
+alias '....'='cd ../../..'
+alias '.....'='cd ../../../..'
+
+# --- Aliases: npm shortcuts (completion for `nr` below) ---
+alias nr='npm run'
+alias ni='npm install'
+alias nb='npm run build'
+alias nt='npm run test'
+alias nd='npm run dev'
+alias ns='npm run start'
+alias np='npm run pack'
+
+# --- Aliases: apps & media ---
+alias cursor="${HOME}/opt/bin/cursor --no-sandbox"
+alias yd="yt-dlp --cookies-from-browser chrome:~/.config/google-chrome-beta/"
+alias os='openspec'
+
+# --- bat as cat (theme follows GNOME/COSMIC color-scheme) ---
+sys_color_scheme_is_dark() {
+	local condition
+	condition=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | tr -d "[:space:]'")
+	[ "${condition}" = prefer-dark ]
+}
+
+bat_alias_wrapper() {
+	if sys_color_scheme_is_dark; then
+		bat --theme=default "$@"
+	else
+		bat --theme=GitHub "$@"
+	fi
+}
+alias cat='bat_alias_wrapper'
+
+# --- Completions: npm (sidecar file) + `nr` scripts from package.json ---
+_dotfiles_bash_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [ -f "${_dotfiles_bash_dir}/npm-completion.bash" ]; then
+	# shellcheck source=/dev/null
+	. "${_dotfiles_bash_dir}/npm-completion.bash"
+fi
+unset _dotfiles_bash_dir
+
+_nr_complete() {
+	if [ -f package.json ]; then
+		local recipes
+		recipes=$(jq -r '.scripts | keys[]' package.json 2>/dev/null)
+		COMPREPLY=($(compgen -W "${recipes}" -- "${COMP_WORDS[COMP_CWORD]}"))
+	fi
+}
+complete -F _nr_complete nr 2>/dev/null || true
+
+# --- gco: checkout branch, PR number, or jump to existing worktree ---
+gco() {
+	if [ -z "$1" ]; then
+		echo "Usage: gco <branch-name | pr-number>"
+		return 1
+	fi
+
+	local target="$1"
+	local branch="$target"
+	local is_pr=false
+
+	if [[ "$target" =~ ^[0-9]+$ ]]; then
+		is_pr=true
+		branch=$(gh pr view "$target" --json headRefName -q .headRefName) || return 1
+	fi
+
+	local wt_path
+	wt_path=$(git worktree list --porcelain | awk -v b="refs/heads/$branch" '
+		/^worktree / { path = substr($0, 10) }
+		$0 == "branch " b { print path; exit }
+	')
+
+	if [ -n "$wt_path" ]; then
+		echo "Worktree found at $wt_path. Switching and pulling..."
+		cd "$wt_path" && git pull
+	elif [ "$is_pr" = true ]; then
+		gh pr checkout "$target"
+	else
+		git checkout "$@"
+	fi
+}
+
+_gco_completions() {
+	local cur="${COMP_WORDS[COMP_CWORD]}"
+
+	if [ "$COMP_CWORD" -eq 1 ]; then
+		local branches="" prs=""
+
+		if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+			branches=$(
+				git for-each-ref --format='%(refname:short)' refs/heads refs/remotes/origin 2>/dev/null \
+					| sed 's|^origin/||' | sort -u
+			)
+		fi
+
+		if [[ "$cur" =~ ^[0-9]*$ ]] && command -v gh >/dev/null 2>&1; then
+			prs=$(gh pr list --state open --limit 30 --json number -q '.[].number' 2>/dev/null)
+		fi
+
+		COMPREPLY=($(compgen -W "$branches $prs" -- "$cur"))
+	fi
+}
+
+complete -F _gco_completions gco 2>/dev/null || true
