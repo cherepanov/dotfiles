@@ -6,9 +6,24 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 
 | Path | Purpose |
 |------|---------|
+| `install.sh` | Ubuntu: add hepp3n PPA, install `cosmic-session`, set `cosmic-greeter`, run shortcut import |
 | `import-gnome-shortcuts.sh` | GNOME/Ubuntu keybindings → COSMIC `custom` RON (from `~/cm_sh.sh`) |
 | `shortcuts/custom` | Snapshot of live COSMIC custom shortcuts after import + tweaks |
-| `intel-lpmd-cosmic.md` | Notes: `intel-lpmd` vs COSMIC power modes on this ThinkPad |
+| `intel-lpmd-cosmic.md` | Notes only (not installed by `install.sh`) |
+
+## Install on Ubuntu (like this machine)
+
+```bash
+~/dotfiles/cosmic-de/install.sh
+# keep gdm3 / current DM:
+~/dotfiles/cosmic-de/install.sh --keep-gdm
+# also Disable overlapping stock COSMIC Super+… bindings during import:
+~/dotfiles/cosmic-de/install.sh --disable-old-keys
+```
+
+Does: `ppa:hepp3n/cosmic-epoch` → `apt install cosmic-session` (with recommends) → enable `cosmic-greeter` as display manager → `import-gnome-shortcuts.sh` as your user.
+
+Does **not** install lid-suspend, tb-wakeup, or intel-lpmd.
 
 ## Already elsewhere in this repo
 
@@ -17,10 +32,10 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 | `bin/install-lid-suspend.sh` + `etc/…/50-lid-suspend.conf` + `71-lid-suspend.rules` | Always suspend on lid close (bypass cosmic-comp inhibitor) |
 | `bin/tb-wakeup-off.sh` + `bin/reinstall-tb-wakeup-service.sh` | Disable Thunderbolt dock wake during suspend |
 
-## Import GNOME shortcuts
+## Import GNOME shortcuts only
 
 ```bash
-# dry-run mentally first: script overwrites COSMIC custom (backs up to custom.bak.<timestamp>)
+# overwrites COSMIC custom (backs up to custom.bak.<timestamp>)
 ~/dotfiles/cosmic-de/import-gnome-shortcuts.sh
 # optional: also Disable overlapping stock COSMIC Super+… bindings
 ~/dotfiles/cosmic-de/import-gnome-shortcuts.sh --disable-old-keys

@@ -9,6 +9,7 @@ Personal configs and small system scripts.
 | `bin/` | Installers and standalone scripts. |
 | `bash/` | Interactive `bashrc` (+ README; not auto-installed). |
 | `mpv/` | `mpv` player config (+ README; not auto-installed). |
+| `cosmic-de/` | Ubuntu COSMIC install + shortcuts import (+ README; lid/tb stay in `bin/`/`etc/`). |
 | `Kimax_BS-U35WF/` | OpenWrt full-backup script for Kimax BS-U35WF (+ README). |
 | `etc/` | Templates installed under `/etc` by `bin/*` helpers. |
 
