@@ -1,0 +1,54 @@
+# cosmic-de
+
+COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not installed automatically — review, then copy or run.
+
+## Layout
+
+| Path | Purpose |
+|------|---------|
+| `import-gnome-shortcuts.sh` | GNOME/Ubuntu keybindings → COSMIC `custom` RON (from `~/cm_sh.sh`) |
+| `shortcuts/custom` | Snapshot of live COSMIC custom shortcuts after import + tweaks |
+| `intel-lpmd-cosmic.md` | Notes: `intel-lpmd` vs COSMIC power modes on this ThinkPad |
+
+## Already elsewhere in this repo
+
+| Path | Role |
+|------|------|
+| `bin/install-lid-suspend.sh` + `etc/…/50-lid-suspend.conf` + `71-lid-suspend.rules` | Always suspend on lid close (bypass cosmic-comp inhibitor) |
+| `bin/tb-wakeup-off.sh` + `bin/reinstall-tb-wakeup-service.sh` | Disable Thunderbolt dock wake during suspend |
+
+## Import GNOME shortcuts
+
+```bash
+# dry-run mentally first: script overwrites COSMIC custom (backs up to custom.bak.<timestamp>)
+~/dotfiles/cosmic-de/import-gnome-shortcuts.sh
+# optional: also Disable overlapping stock COSMIC Super+… bindings
+~/dotfiles/cosmic-de/import-gnome-shortcuts.sh --disable-old-keys
+```
+
+Then re-login (or restart cosmic-settings / session) so COSMIC reloads shortcuts.
+
+Restore published snapshot without re-import:
+
+```bash
+mkdir -p ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1
+cp -a ~/dotfiles/cosmic-de/shortcuts/custom \
+  ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom
+```
+
+## Caveats
+
+1. **Import needs `dconf`** and existing GNOME `custom-keybindings` under `/org/gnome/settings-daemon/plugins/media-keys/`.
+2. **Built-in GNOME media-keys** (not only customs) are mapped via a fixed Ubuntu-ish block (Ctrl+Alt+T → `cosmic-term`, Super+L lock, Super+arrows, etc.), not a full schema dump.
+3. **`shortcuts/custom`** may contain absolute paths (e.g. flameshot under `${HOME}/opt/...`); adjust after install.
+4. **`intel-lpmd`** is optional system package docs only — no installer here.
+5. **cosmic-switch-less** (Alt+Tab overlay) lives under `~/opt/cosmic-switch-less-*` + `~/.local/bin`; third-party binary, not vendored.
+
+## Dropped vs home
+
+| Home path | Action |
+|-----------|--------|
+| `~/cm_sh.sh` | Published as `import-gnome-shortcuts.sh` |
+| `~/intel-lpmd-cosmic.md` | Copied |
+| `~/.config/cosmic/.../Shortcuts/v1/custom` | Snapshot under `shortcuts/custom` |
+| `~/opt/cosmic-switch-less-*` | Documented only (large upstream binary) |

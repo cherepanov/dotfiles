@@ -1,0 +1,114 @@
+{
+    (
+        modifiers: [
+            Super,
+        ],
+        key: "Right",
+    ): Move(Right),
+    (
+        modifiers: [],
+        key: "XF86Calculator",
+        description: Some("flameshot"),
+    ): Spawn("/home/ac/opt/bin/flameshot gui"),
+    (
+        modifiers: [
+            Ctrl,
+            Alt,
+        ],
+        key: "Down",
+    ): NextWorkspace,
+    (
+        modifiers: [
+            Super,
+        ],
+        key: "h",
+    ): Minimize,
+    (
+        modifiers: [
+            Super,
+            Shift,
+        ],
+        key: "Prior",
+    ): MoveToPreviousWorkspace,
+    (
+        modifiers: [
+            Alt,
+        ],
+        key: "F4",
+    ): Close,
+    (
+        modifiers: [
+            Super,
+        ],
+        key: "Left",
+    ): Move(Left),
+    (
+        modifiers: [
+            Super,
+        ],
+        key: "space",
+    ): Disable,
+    (
+        modifiers: [
+            Super,
+            Shift,
+        ],
+        key: "Next",
+    ): MoveToNextWorkspace,
+    (
+        modifiers: [
+            Ctrl,
+            Alt,
+        ],
+        key: "0",
+        description: Some("guake"),
+    ): Spawn("guake --toggle-visibility\\n"),
+    (
+        modifiers: [
+            Super,
+        ],
+        key: "e",
+        description: Some("nautilus --new-window "),
+    ): Spawn("nautilus --new-window "),
+    (
+        modifiers: [
+            Super,
+        ],
+        key: "l",
+    ): Spawn("loginctl lock-session"),
+    (
+        modifiers: [
+            Super,
+        ],
+        key: "Up",
+    ): Maximize,
+    (
+        modifiers: [
+            Super,
+        ],
+        key: "Down",
+    ): Minimize,
+    (
+        modifiers: [
+            Ctrl,
+            Alt,
+        ],
+        key: "Up",
+    ): PreviousWorkspace,
+    (
+        modifiers: [],
+        key: "F11",
+    ): Fullscreen,
+    (
+        modifiers: [],
+        key: "ISO_Level3_Shift",
+    ): System(InputSourceSwitch),
+    (
+        modifiers: [
+            Ctrl,
+            Alt,
+        ],
+        key: "t",
+        description: Some("Open Terminal"),
+    ): Spawn("cosmic-term"),
+}
