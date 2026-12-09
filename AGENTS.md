@@ -7,11 +7,19 @@ Personal configs and small system scripts. Prefer the smallest publishable diff;
 | Path | Role |
 |------|------|
 | `bin/` | Installers and standalone scripts |
-| `bash/`, `mpv/`, … | Published configs + package `README.md` (not auto-installed) |
+| `bash/`, `mpv/`, `cosmic-de/`, … | Published configs + package `README.md` (not auto-installed) |
+| `Kimax_BS-U35WF/` | Firmware skill + `backup/` (router archive) + `infra_replica/` (LAN sync install) |
 | `etc/` | Templates installed under `/etc` by `bin/*` helpers |
 | `_staged/` | Gitignored inbox of raw copies to inspect — not the publish target |
 
-Package details: `bash/README.md`, `mpv/README.md`, root `README.md`.
+Package details: `bash/README.md`, `mpv/README.md`, `cosmic-de/README.md`, `Kimax_BS-U35WF/README.md`, root `README.md`.
+
+## Kimax U35WF (OpenWrt)
+
+When flashing, recovering, measuring, or debugging OpenWrt on the Kimax BS-U35WF (`kimax,u35wf`):
+
+1. **Load** `Kimax_BS-U35WF/SKILL.md` (and `FIRMWARE.md` as needed) before acting.
+2. **Update** that skill/notes in the same session if you learn a new fact or approach, or if a documented claim/procedure is outdated or wrong. Prefer editing `FIRMWARE.md` for field notes; change `SKILL.md` when the workflow itself changes.
 
 ## Publish a config
 
