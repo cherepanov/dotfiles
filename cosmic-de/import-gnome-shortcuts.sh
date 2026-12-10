@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Import Ubuntu/GNOME keybindings into COSMIC (was ~/cm_sh.sh).
-# Writes ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom
+# Writes:
+#   ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom
+#   ~/.config/cosmic/com.system76.CosmicComp/v1/xkb_config  (Caps Lock = layout switch)
 set -euo pipefail
 
 DISABLE_OLD_KEYS="no"
@@ -13,6 +15,7 @@ for arg in "$@"; do
         --help|-h)
             echo "Usage: $0 [--disable-old-keys|-d]"
             echo "  --disable-old-keys, -d   Disable duplicate built-in COSMIC shortcuts (e.g. Super+Q, Super+M, Super+T)"
+            echo "Also writes CosmicComp xkb_config: Caps Lock toggles layouts (grp:caps_toggle)."
             exit 0
             ;;
         *)
@@ -25,6 +28,8 @@ done
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicSettings.Shortcuts/v1"
 CUSTOM_FILE="$CONFIG_DIR/custom"
 DEFAULTS_FILE="/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/defaults"
+XKB_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicComp/v1"
+XKB_FILE="$XKB_DIR/xkb_config"
 
 mkdir -p "$CONFIG_DIR"
 
@@ -248,4 +253,48 @@ else
 fi
 
 echo "Saved combined shortcuts to: $CUSTOM_FILE"
+
+# --- Cosmic XKB: Caps Lock switches layouts (not a Shortcuts RON binding) ---
+mkdir -p "$XKB_DIR"
+if [[ -f $XKB_FILE ]]; then
+    XKB_BACKUP="${XKB_FILE}.bak.$(date +%Y%m%d_%H%M%S)"
+    cp "$XKB_FILE" "$XKB_BACKUP"
+    echo "Backed up existing Cosmic XKB config to: $XKB_BACKUP"
+fi
+
+LAYOUTS=$(
+    python3 - "$XKB_FILE" <<'PY'
+import re, subprocess, sys
+
+out = sys.argv[1]
+try:
+    raw = subprocess.check_output(
+        ["gsettings", "get", "org.gnome.desktop.input-sources", "sources"],
+        stderr=subprocess.DEVNULL, text=True,
+    ).strip()
+except Exception:
+    raw = ""
+layouts = re.findall(r"\('xkb',\s*'([^']+)'\)", raw)
+# Caps Lock group toggle needs ≥2 layouts; default matches this machine.
+if len(layouts) < 2:
+    layouts = ["us", "ru"]
+layout = ",".join(layouts)
+variant = "," * (len(layouts) - 1)
+with open(out, "w", encoding="utf-8") as f:
+    f.write(
+        "(\n"
+        '    rules: "",\n'
+        '    model: "pc105",\n'
+        f'    layout: "{layout}",\n'
+        f'    variant: "{variant}",\n'
+        '    options: Some("grp:caps_toggle"),\n'
+        "    repeat_delay: 600,\n"
+        "    repeat_rate: 25,\n"
+        ")\n"
+    )
+print(layout)
+PY
+)
+echo "Saved Cosmic XKB (Caps Lock layout switch) to: $XKB_FILE (layout=$LAYOUTS)"
+echo "Re-login (or restart cosmic-comp) for XKB changes to apply."
 

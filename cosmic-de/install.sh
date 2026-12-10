@@ -119,5 +119,6 @@ else
 	echo "  Display manager: left unchanged (--keep-gdm)"
 fi
 echo "  Shortcuts: ${TARGET_HOME}/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
+echo "  XKB: ${TARGET_HOME}/.config/cosmic/com.system76.CosmicComp/v1/xkb_config (Caps Lock = layout switch)"
 echo "Log out and pick the COSMIC session (or reboot into cosmic-greeter)."
 echo "Power extras (lid suspend, TB wake) are not installed — see bin/ if you want them."
