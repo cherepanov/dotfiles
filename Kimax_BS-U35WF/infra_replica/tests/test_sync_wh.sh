@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Characterization: sync-wh paths.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+printf '\n--- test_sync_wh ---\n'
+ENVF=
+
+setup() {
+	fake_state_init
+	ENVF=$TEST_TMP/wh.env
+	write_sync_wh_env "$ENVF"
+	: >"$FAKE_STATE/ps_lines"
+	fake_set rsync_exit 0
+	fake_set ssh_fail 0
+	fake_set ssh_test_d_fail 0
+	fake_set df_avail 2000000
+	: >"$FAKE_STATE/rsync_stdout"
+}
+
+# --- help / unknown ---
+setup
+set +e
+run_sync_wh "$ENVF" --help >"$TEST_TMP/help.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_help_exit" "0" "$ec"
+assert_grep "wh_help_backup_dirs" "BACKUP_DIRS" "$TEST_TMP/help.txt"
+
+setup
+set +e
+run_sync_wh "$ENVF" --nope >/dev/null 2>&1
+ec=$?
+set -e
+assert_eq "wh_unknown_exit" "1" "$ec"
+
+# --- missing key / ssh fail / dir fail ---
+setup
+bad=$TEST_TMP/wh_bad.env
+write_sync_wh_env "$bad"
+sed -i 's|^SSH_KEY=.*|SSH_KEY=/no/such/key|' "$bad"
+set +e
+run_sync_wh "$bad" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_missing_key" "1" "$ec"
+
+setup
+fake_set ssh_fail 1
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_ssh_fail" "1" "$ec"
+
+setup
+fake_set ssh_test_d_fail 1
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_dir_fail" "1" "$ec"
+assert_grep "wh_dir_fail_msg" "Backup directory" "$TEST_TMP/out.txt"
+
+# --- success: one rsync per BACKUP_DIRS ---
+setup
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_success" "0" "$ec"
+assert_grep "wh_success_msg" "Sync completed successfully" "$TEST_TMP/out.txt"
+count=$(wc -l <"$FAKE_STATE/rsync_argv.log")
+assert_eq "wh_rsync_three_dirs" "3" "$count"
+assert_file "wh_target_home" "$TEST_TMP/out_wh/home"
+assert_file "wh_target_etc" "$TEST_TMP/out_wh/etc"
+assert_file "wh_target_opt" "$TEST_TMP/out_wh/opt"
+assert_not_file "wh_lock_cleared" "$TEST_TMP/lock_wh"
+
+# --- rsync exit swallowed in perform_sync (pipeline $? = tee / rm) ---
+setup
+fake_set rsync_exit 24
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_exit_24_swallowed" "0" "$ec"
+assert_grep "wh_exit_24_says_ok" "Sync completed successfully" "$TEST_TMP/out.txt"
+
+setup
+fake_set rsync_exit 11
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_exit_fail_swallowed" "0" "$ec"
+assert_grep "wh_exit_fail_says_ok" "Sync completed successfully" "$TEST_TMP/out.txt"
+
+# --- permission-denied cleanup removes local copy ---
+setup
+mkdir -p "$TEST_TMP/out_wh/home/secret"
+echo x >"$TEST_TMP/out_wh/home/secret/badfile"
+# rsync output line shape expected by sed in sync-wh
+printf '%s\n' 'rsync: send_files failed to open "/home/secret/badfile": Permission denied (13)' \
+	>"$FAKE_STATE/rsync_stdout"
+fake_set rsync_exit 0
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_perm_cleanup_exit" "0" "$ec"
+assert_not_file "wh_perm_file_removed" "$TEST_TMP/out_wh/home/secret/badfile"
+assert_grep "wh_perm_log" "Removing problematic file|Permission denied" "$TEST_TMP/out.txt"
+
+# --- lock blocks / force / kill-existing ---
+setup
+start_sync_comm_blocker
+blocker=$BLOCKER_PID
+echo "$blocker" >"$TEST_TMP/lock_wh"
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+kill "$blocker" 2>/dev/null || true
+wait "$blocker" 2>/dev/null || true
+assert_eq "wh_lock_blocks" "1" "$ec"
+
+setup
+start_sync_comm_blocker
+blocker=$BLOCKER_PID
+echo "$blocker" >"$TEST_TMP/lock_wh"
+set +e
+run_sync_wh "$ENVF" --force >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+kill "$blocker" 2>/dev/null || true
+wait "$blocker" 2>/dev/null || true
+assert_eq "wh_force_ok" "0" "$ec"
+
+setup
+fake_ps_line "777 root rsync -a backup@192.168.2.73:/home/"
+set +e
+run_sync_wh "$ENVF" --kill-existing >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_kill_ok" "0" "$ec"
+
+# --- dry-run works (no top-level local) ---
+setup
+set +e
+run_sync_wh "$ENVF" --dry-run >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_dry_run_ok" "0" "$ec"
+assert_grep "wh_dry_run_msg" "dry run|Dry-run" "$TEST_TMP/out.txt"
+assert_grep "wh_dry_avzn" "avzn" "$FAKE_STATE/rsync_argv.log"
+count=$(grep -c . "$FAKE_STATE/rsync_argv.log" || true)
+assert_eq "wh_dry_three" "3" "$count"
+
+# --- dry-run: rsync fail also swallowed via tee pipeline ---
+setup
+fake_set rsync_exit 5
+set +e
+run_sync_wh "$ENVF" --dry-run >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_dry_run_fail_swallowed" "0" "$ec"
+
+summary test_sync_wh

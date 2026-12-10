@@ -1,0 +1,355 @@
+# Shared shell test helpers for Kimax backup characterization.
+# shellcheck shell=bash
+
+# When sourced from tests/test_*.sh, BASH_SOURCE[0] is lib.sh.
+_LIB_SELF=${BASH_SOURCE[0]:-$0}
+TESTS_DIR=$(CDPATH= cd -- "$(dirname "$_LIB_SELF")" && pwd)
+PKG_DIR=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
+KIMAX_DIR=$(CDPATH= cd -- "$PKG_DIR/.." && pwd)
+INFRA_BIN="$PKG_DIR/files/usr/bin"
+INSTALL_SH="$PKG_DIR/install.sh"
+INSTALL_REMOTE="$PKG_DIR/install-remote.sh"
+
+PASS=0
+FAIL=0
+SKIP=0
+
+assert_eq() {
+	_label=$1
+	_want=$2
+	_got=$3
+	if [ "$_want" = "$_got" ]; then
+		PASS=$((PASS + 1))
+		printf '  PASS %s\n' "$_label"
+	else
+		FAIL=$((FAIL + 1))
+		printf '  FAIL %s\n       want=%s\n       got=%s\n' "$_label" "$_want" "$_got"
+	fi
+}
+
+assert_file() {
+	_label=$1
+	_path=$2
+	if [ -e "$_path" ]; then
+		PASS=$((PASS + 1))
+		printf '  PASS %s\n' "$_label"
+	else
+		FAIL=$((FAIL + 1))
+		printf '  FAIL %s (missing %s)\n' "$_label" "$_path"
+	fi
+}
+
+assert_not_file() {
+	_label=$1
+	_path=$2
+	if [ ! -e "$_path" ]; then
+		PASS=$((PASS + 1))
+		printf '  PASS %s\n' "$_label"
+	else
+		FAIL=$((FAIL + 1))
+		printf '  FAIL %s (exists %s)\n' "$_label" "$_path"
+	fi
+}
+
+assert_grep() {
+	_label=$1
+	_pat=$2
+	_file=$3
+	if grep -qE "$_pat" "$_file" 2>/dev/null; then
+		PASS=$((PASS + 1))
+		printf '  PASS %s\n' "$_label"
+	else
+		FAIL=$((FAIL + 1))
+		printf '  FAIL %s (pattern %s in %s)\n' "$_label" "$_pat" "$_file"
+	fi
+}
+
+summary() {
+	printf '\n==> %s: %s pass, %s fail, %s skip\n' "${1:-tests}" "$PASS" "$FAIL" "$SKIP"
+	[ "$FAIL" -eq 0 ]
+}
+
+# --- fake PATH factory ---
+# TEST_TMP must be set. Writes stubs into $TEST_TMP/bin and state dir.
+
+fake_state_init() {
+	# Always fresh — never reuse TEST_TMP (rsync argv log / locks must not leak).
+	TEST_TMP=$(mktemp -d)
+	export TEST_TMP
+	export FAKE_STATE="$TEST_TMP/fake_state"
+	mkdir -p "$TEST_TMP/bin" "$FAKE_STATE" "$TEST_TMP/remote" "$TEST_TMP/local"
+	: >"$FAKE_STATE/ps_lines"
+	echo 0 >"$FAKE_STATE/ssh_fail"
+	echo 0 >"$FAKE_STATE/ssh_test_d_fail"
+	echo 0 >"$FAKE_STATE/rsync_exit"
+	echo 2000000 >"$FAKE_STATE/df_avail"
+	echo ok >"$FAKE_STATE/ssh_mode"
+	: >"$FAKE_STATE/rsync_stdout"
+	: >"$FAKE_STATE/rsync_argv.log"
+	_install_fakes
+	export PATH="$TEST_TMP/bin:/usr/bin:/bin"
+}
+
+_install_fakes() {
+	cat >"$TEST_TMP/bin/sleep" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+
+	cat >"$TEST_TMP/bin/df" <<'EOF'
+#!/bin/sh
+avail=$(cat "${FAKE_STATE}/df_avail" 2>/dev/null || echo 2000000)
+echo "Filesystem     1K-blocks Used Available Use% Mounted on"
+echo "/dev/fake              1    1   $avail   1% /"
+EOF
+
+	cat >"$TEST_TMP/bin/ps" <<'EOF'
+#!/bin/sh
+# BusyBox-like: first column PID. Extra args ignored.
+if [ -f "${FAKE_STATE}/ps_lines" ]; then
+	cat "${FAKE_STATE}/ps_lines"
+fi
+exit 0
+EOF
+
+	cat >"$TEST_TMP/bin/ssh" <<'EOF'
+#!/bin/sh
+# Consume OpenSSH-style -o/-i/-y flags then user@host and remote command.
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o | -i | -b)
+		shift 2
+		;;
+	-y | -BatchMode=yes)
+		shift
+		;;
+	-*)
+		shift
+		;;
+	*)
+		break
+		;;
+	esac
+done
+# next may be host from backup.sh style: ssh [opts] host cmd...
+# or user@host
+target=$1
+shift
+[ "$(cat "${FAKE_STATE}/ssh_fail" 2>/dev/null)" = 1 ] && exit 1
+
+mode=$(cat "${FAKE_STATE}/ssh_mode" 2>/dev/null || echo ok)
+
+# backup.sh probe
+case "$*" in
+*"board_name"*)
+	if [ "$mode" = not_openwrt ]; then
+		echo "someboard"
+		echo "DISTRIB_ID='NotOpenWrt'"
+		exit 0
+	fi
+	echo "kimax,u35wf"
+	echo "DISTRIB_ID='OpenWrt'"
+	echo "DISTRIB_RELEASE='25.12.6'"
+	exit 0
+	;;
+esac
+
+# backup.sh remote job: host passes one arg "sh -s" (or sh + -s) + heredoc on stdin
+_remote_backup_job=0
+if [ "$*" = "sh -s" ] || { [ "$1" = "sh" ] && [ "$2" = "-s" ]; }; then
+	_remote_backup_job=1
+fi
+if [ "$_remote_backup_job" = 1 ]; then
+	cat >/dev/null
+	stamp=$(cat "${FAKE_STATE}/backup_stamp" 2>/dev/null || echo 20260101-000000)
+	base=$(cat "${FAKE_STATE}/remote_base" 2>/dev/null || echo /mnt/sda1)
+	root="${FAKE_STATE}/fs"
+	mkdir -p "$root$base"
+	bdir="$root$base/openwrt-backup-$stamp"
+	mkdir -p "$bdir/sysupgrade" "$bdir/packages" "$bdir/meta" "$bdir/uci" \
+		"$bdir/overlay-etc" "$bdir/custom" "$bdir/ssh/root" "$bdir/ssh/dropbear"
+	echo "fake sysupgrade" >"$bdir/sysupgrade/backup-$stamp.tar.gz"
+	echo "pkg" >"$bdir/packages/list-installed.txt"
+	echo "# restore" >"$bdir/RESTORE.md"
+	echo "./RESTORE.md" >"$bdir/meta/MANIFEST.txt"
+	(cd "$root$base" && tar czf "openwrt-backup-$stamp.tgz" "openwrt-backup-$stamp")
+	printf '%s\n' "$stamp"
+	exit 0
+fi
+
+# rm -rf remote cleanup
+case "$*" in
+*"rm -rf"*)
+	# shellcheck disable=SC2086
+	eval "$*" 2>/dev/null || true
+	# paths are absolute on "router"; map via fs root if present
+	root="${FAKE_STATE}/fs"
+	for a in "$@"; do
+		case "$a" in
+		/*)
+			rm -rf "$root$a" 2>/dev/null || true
+			;;
+		esac
+	done
+	# backup.sh quotes: rm -rf '/mnt/...' '/mnt/....tgz'
+	cmd=$*
+	oldIFS=$IFS
+	IFS="'"
+	# naive extract quoted paths
+	set -- $cmd
+	IFS=$oldIFS
+	for a in "$@"; do
+		case "$a" in
+		/mnt/* | /tmp/*)
+			rm -rf "${FAKE_STATE}/fs$a" 2>/dev/null || true
+			;;
+		esac
+	done
+	exit 0
+	;;
+esac
+
+# sync scripts: connectivity probe
+case "$*" in
+*"SSH connection successful"* | *echo*)
+	exit 0
+	;;
+esac
+
+# test -d remote path / backup dirs
+if echo "$*" | grep -q "test -d"; then
+	[ "$(cat "${FAKE_STATE}/ssh_test_d_fail" 2>/dev/null)" = 1 ] && exit 1
+	exit 0
+fi
+
+# default ok
+exit 0
+EOF
+
+	cat >"$TEST_TMP/bin/scp" <<'EOF'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o)
+		shift 2
+		;;
+	-*)
+		shift
+		;;
+	*)
+		break
+		;;
+	esac
+done
+# scp host:remote local
+src=$1
+dest=$2
+remote_path=${src#*:}
+root="${FAKE_STATE}/fs"
+if [ -f "$root$remote_path" ]; then
+	cp "$root$remote_path" "$dest"
+	exit 0
+fi
+echo "scp: missing $root$remote_path" >&2
+exit 1
+EOF
+
+	cat >"$TEST_TMP/bin/rsync" <<'EOF'
+#!/bin/sh
+# Record argv; honor FAKE_STATE/rsync_exit; optional stdout fixture.
+echo "$*" >>"${FAKE_STATE}/rsync_argv.log"
+if [ -s "${FAKE_STATE}/rsync_stdout" ]; then
+	cat "${FAKE_STATE}/rsync_stdout"
+fi
+exit "$(cat "${FAKE_STATE}/rsync_exit" 2>/dev/null || echo 0)"
+EOF
+
+	cat >"$TEST_TMP/bin/logger" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+
+	chmod +x "$TEST_TMP/bin/"*
+}
+
+fake_set() {
+	# fake_set key value
+	printf '%s\n' "$2" >"$FAKE_STATE/$1"
+}
+
+fake_ps_line() {
+	# append a ps line: PID ... cmdline
+	printf '%s\n' "$*" >>"$FAKE_STATE/ps_lines"
+}
+
+# Start a process whose /proc/PID/comm matches "sync" (lock live-path).
+# Must NOT be called inside $() — bash waits for bg jobs started in command substitution.
+# Sets BLOCKER_PID; also writes $TEST_TMP/blocker.pid.
+start_sync_comm_blocker() {
+	python3 -c 'import ctypes,time; ctypes.CDLL(None).prctl(15,b"sync",0,0,0); time.sleep(120)' &
+	BLOCKER_PID=$!
+	echo "$BLOCKER_PID" >"$TEST_TMP/blocker.pid"
+}
+
+make_ssh_key() {
+	_key=${1:-$TEST_TMP/id_rsa}
+	touch "$_key"
+	printf '%s\n' "$_key"
+}
+
+write_sync_nfs_env() {
+	_env=$1
+	_key=$(make_ssh_key)
+	cat >"$_env" <<EOF
+ARCH_REMOTE_HOST=192.168.2.88
+ARCH_REMOTE_PATH=/mnt/arch
+ARCH_REMOTE_USER=download
+SSH_KEY=$_key
+ARCH_LOCAL_TARGET=$TEST_TMP/out_nfs
+ARCH_LOG_FILE=$TEST_TMP/log_nfs
+ARCH_LOCK_FILE=$TEST_TMP/lock_nfs
+ARCH_MAX_LOCK_AGE=${ARCH_MAX_LOCK_AGE:-14400}
+ARCH_SSH_TIMEOUT=2
+ARCH_RSYNC_TIMEOUT=5
+ARCH_EXCLUDE_PATTERNS=".DS_Store *.tmp"
+EOF
+}
+
+write_sync_wh_env() {
+	_env=$1
+	_key=$(make_ssh_key)
+	cat >"$_env" <<EOF
+WH_REMOTE_HOST=192.168.2.73
+WH_REMOTE_USER=backup
+SSH_KEY=$_key
+WH_LOCAL_TARGET=$TEST_TMP/out_wh
+WH_LOG_FILE=$TEST_TMP/log_wh
+WH_LOCK_FILE=$TEST_TMP/lock_wh
+WH_MAX_LOCK_AGE=${WH_MAX_LOCK_AGE:-14400}
+WH_SSH_TIMEOUT=2
+WH_RSYNC_TIMEOUT=5
+WH_BACKUP_DIRS="/home /etc /opt"
+WH_EXCLUDE_PATTERNS=".DS_Store *.tmp"
+EOF
+}
+
+run_sync_nfs() {
+	export INFRA_ENV="$1"
+	shift
+	# OpenWrt ash ≈ dash
+	if command -v dash >/dev/null 2>&1; then
+		dash "$INFRA_BIN/sync-nfs" "$@"
+	else
+		sh "$INFRA_BIN/sync-nfs" "$@"
+	fi
+}
+
+run_sync_wh() {
+	export INFRA_ENV="$1"
+	shift
+	if command -v dash >/dev/null 2>&1; then
+		dash "$INFRA_BIN/sync-wh" "$@"
+	else
+		sh "$INFRA_BIN/sync-wh" "$@"
+	fi
+}

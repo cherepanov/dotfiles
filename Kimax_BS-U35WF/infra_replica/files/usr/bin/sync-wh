@@ -1,0 +1,427 @@
+#!/bin/ash
+# infra_replica: wh2 → USB
+INFRA_ENV="${INFRA_ENV:-/etc/infra_replica.env}"
+[ -f "$INFRA_ENV" ] && . "$INFRA_ENV"
+
+REMOTE_HOST="${WH_REMOTE_HOST:-192.168.2.73}"
+REMOTE_USER="${WH_REMOTE_USER:-backup}"
+SSH_KEY="${SSH_KEY:-/root/.ssh/id_rsa}"
+LOCAL_TARGET="${WH_LOCAL_TARGET:-/mnt/sda1/wh}"
+LOG_FILE="${WH_LOG_FILE:-/mnt/sda1/rsync_sync_wh.log}"
+LOCK_FILE="${WH_LOCK_FILE:-/var/run/rsync_sync_wh.lock}"
+MAX_LOCK_AGE="${WH_MAX_LOCK_AGE:-14400}"
+SSH_TIMEOUT="${WH_SSH_TIMEOUT:-30}"
+RSYNC_TIMEOUT="${WH_RSYNC_TIMEOUT:-300}"
+BACKUP_DIRS="${WH_BACKUP_DIRS:-/home /etc /opt}"
+EXCLUDE_PATTERNS="${WH_EXCLUDE_PATTERNS:-.DS_Store Thumbs.db *.tmp *.part .rsync-partial node_modules/ download/ .cache/}"
+
+# Function to log messages with timestamp
+log_message() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S'): $1" | tee -a "$LOG_FILE"
+}
+
+# Function to build exclude arguments for rsync
+build_exclude_args() {
+    local exclude_file="/tmp/rsync_exclude_$$"
+    echo "# Rsync exclude patterns" > "$exclude_file"
+    for pattern in $EXCLUDE_PATTERNS; do
+        echo "$pattern" >> "$exclude_file"
+    done
+    echo "--exclude-from=$exclude_file"
+}
+
+# Function to run command with timeout (fallback if timeout command not available)
+run_with_timeout() {
+    local timeout_duration="$1"
+    shift
+    
+    if command -v timeout >/dev/null 2>&1; then
+        # Use timeout command if available
+        timeout "$timeout_duration" "$@"
+    else
+        # Fallback: run in background with kill after timeout
+        local cmd_pid
+        "$@" &
+        cmd_pid=$!
+        
+        # Wait for command or timeout
+        local count=0
+        while [ $count -lt "$timeout_duration" ]; do
+            if ! kill -0 "$cmd_pid" 2>/dev/null; then
+                wait "$cmd_pid"
+                return $?
+            fi
+            sleep 1
+            count=$((count + 1))
+        done
+        
+        # Kill the command if it's still running
+        kill -TERM "$cmd_pid" 2>/dev/null
+        sleep 1
+        kill -KILL "$cmd_pid" 2>/dev/null
+        wait "$cmd_pid" 2>/dev/null
+        return 124  # timeout exit code
+    fi
+}
+
+# Function to check if sync is already running
+check_sync_running() {
+    # Check if lock file exists
+    if [ -f "$LOCK_FILE" ]; then
+        # Get PID from lock file
+        local lock_pid=$(cat "$LOCK_FILE" 2>/dev/null)
+        
+        # Check if PID is valid and process exists
+        if [ -n "$lock_pid" ] && [ -d "/proc/$lock_pid" ]; then
+            # Check if it's actually our sync process
+            if grep -q "sync" "/proc/$lock_pid/comm" 2>/dev/null || \
+               grep -q "$NFS_SOURCE" "/proc/$lock_pid/cmdline" 2>/dev/null; then
+                log_message "Sync already in progress (PID: $lock_pid)"
+                return 0  # Already running
+            else
+                log_message "Stale lock file found, cleaning up"
+                rm -f "$LOCK_FILE"
+            fi
+        else
+            # Check lock file age
+            if [ -f "$LOCK_FILE" ]; then
+                local lock_age=$(($(date +%s) - $(stat -c %Y "$LOCK_FILE" 2>/dev/null || echo 0)))
+                if [ $lock_age -gt $MAX_LOCK_AGE ]; then
+                    log_message "Lock file too old ($lock_age seconds), removing stale lock"
+                    rm -f "$LOCK_FILE"
+                fi
+            fi
+        fi
+    fi
+    
+    # Double-check by looking for ANY rsync processes with our remote host
+    local running_rsync=$(ps | grep -v grep | grep -v "{sync-wh}" | grep "rsync.*$REMOTE_HOST")
+    if [ -n "$running_rsync" ]; then
+        log_message "Found running rsync process: $running_rsync"
+        # Get the PID of the rsync process
+        local rsync_pid=$(echo "$running_rsync" | awk '{print $1}' | head -1)
+        # Update lock file with the correct PID
+        echo "$rsync_pid" > "$LOCK_FILE"
+        return 0  # Already running
+    fi
+    
+    # Also check for any sync script processes (except current one)
+    local running_sync=$(ps | grep -v grep | grep -v "{sync-wh}" | grep -E "(sync-wh)" | grep -v "$$")
+    if [ -n "$running_sync" ]; then
+        log_message "Found running sync script: $running_sync"
+        return 0  # Already running
+    fi
+    
+    return 1  # Not running
+}
+
+# Function to create lock file
+create_lock() {
+    echo $$ > "$LOCK_FILE"
+    if [ $? -ne 0 ]; then
+        log_message "ERROR: Failed to create lock file"
+        exit 1
+    fi
+}
+
+# Function to remove lock file
+remove_lock() {
+    rm -f "$LOCK_FILE"
+}
+
+# Function to handle script termination
+cleanup() {
+    log_message "Sync interrupted, cleaning up..."
+    
+    # Kill any child processes (rsync, tee, etc.)
+    local child_pids=$(ps w | awk -v parent=$$ '$2 == parent && $1 != parent {print $1}')
+    # local child_pids=$(ps -o pid,ppid | awk -v parent=$$ '$2 == parent {print $1}' | grep -v $$)
+    for pid in $child_pids; do
+        if [ -n "$pid" ]; then
+            kill -TERM "$pid" 2>/dev/null
+        fi
+    done
+    
+    remove_lock
+    # Clean up temporary exclude file
+    rm -f "/tmp/rsync_exclude_$$"
+    exit 1
+}
+
+# Function to kill any existing sync processes
+kill_existing_syncs() {
+    log_message "Killing existing sync processes..."
+    
+    # Kill rsync processes with our remote host
+    local rsync_pids=$(ps | grep -v grep | grep "rsync.*$REMOTE_HOST" | awk '{print $1}')
+    for pid in $rsync_pids; do
+        if [ -n "$pid" ] && [ "$pid" != "$$" ]; then
+            log_message "Killing rsync process PID: $pid"
+            kill -TERM "$pid" 2>/dev/null
+            sleep 1
+            # Force kill if still running
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL "$pid" 2>/dev/null
+            fi
+        fi
+    done
+    
+    # Kill tee processes that might be left hanging
+    local tee_pids=$(ps | grep -v grep | grep "tee.*rsync_sync" | awk '{print $1}')
+    for pid in $tee_pids; do
+        if [ -n "$pid" ] && [ "$pid" != "$$" ]; then
+            log_message "Killing tee process PID: $pid"
+            kill -TERM "$pid" 2>/dev/null
+        fi
+    done
+    
+    # Kill other sync script instances (except current one)
+    local sync_pids=$(ps | grep -v grep | grep -E "(sync|nfs.sync)" | grep -v "$$" | awk '{print $1}')
+    for pid in $sync_pids; do
+        if [ -n "$pid" ] && [ "$pid" != "$$" ]; then
+            log_message "Killing sync script PID: $pid"
+            kill -TERM "$pid" 2>/dev/null
+        fi
+    done
+    
+    # Clean up lock file
+    rm -f "$LOCK_FILE"
+    
+    sleep 2  # Give processes time to die
+}
+
+# Function to check prerequisites
+check_prerequisites() {
+    # Check if SSH key exists
+    if [ ! -f "$SSH_KEY" ]; then
+        log_message "ERROR: SSH key not found at $SSH_KEY"
+        return 1
+    fi
+    
+    # Test SSH connectivity to remote host
+    log_message "Testing SSH connectivity to $REMOTE_USER@$REMOTE_HOST"
+    if ! run_with_timeout "$SSH_TIMEOUT" ssh -i "$SSH_KEY" -y -o StrictHostKeyChecking=no "$REMOTE_USER@$REMOTE_HOST" "echo 'SSH connection successful'" >/dev/null 2>&1; then
+        log_message "ERROR: Cannot connect to $REMOTE_USER@$REMOTE_HOST via SSH"
+        return 1
+    fi
+    
+    # Test if backup directories are accessible on remote machine
+    for backup_dir in $BACKUP_DIRS; do
+        if ! run_with_timeout "$SSH_TIMEOUT" ssh -i "$SSH_KEY" -y -o StrictHostKeyChecking=no "$REMOTE_USER@$REMOTE_HOST" "test -d '$backup_dir'" >/dev/null 2>&1; then
+            log_message "ERROR: Backup directory $backup_dir is not accessible on $REMOTE_HOST"
+            return 1
+        fi
+    done
+    
+    # Create target directory if it doesn't exist
+    if ! mkdir -p "$LOCAL_TARGET"; then
+        log_message "ERROR: Cannot create target directory $LOCAL_TARGET"
+        return 1
+    fi
+    
+    # Check available disk space (warn if less than 1GB)
+    local available_kb=$(df "$LOCAL_TARGET" | awk 'NR==2 {print $4}')
+    if [ "$available_kb" -lt 1048576 ]; then  # 1GB in KB
+        log_message "WARNING: Low disk space in target: $(($available_kb / 1024))MB available"
+    fi
+    
+    return 0
+}
+
+# Function to perform the actual backup
+perform_sync() {
+    log_message "Starting SSH backup from $REMOTE_USER@$REMOTE_HOST to $LOCAL_TARGET"
+    log_message "Backup directories: $BACKUP_DIRS"
+    
+    local exclude_args=$(build_exclude_args)
+    log_message "Using exclude patterns: $exclude_args"
+    local overall_success=true
+    
+    # Backup each directory separately
+    for backup_dir in $BACKUP_DIRS; do
+        local dir_name=$(basename "$backup_dir")
+        local target_dir="$LOCAL_TARGET/$dir_name"
+        
+        log_message "Backing up $backup_dir to $target_dir"
+        
+        # Create target directory
+        if ! mkdir -p "$target_dir"; then
+            log_message "ERROR: Cannot create target directory $target_dir"
+            overall_success=false
+            continue
+        fi
+        
+        # Run rsync for this directory and capture output for analysis while showing progress
+        local rsync_output_file=$(mktemp)
+        rsync -avz \
+            --progress \
+            --stats \
+            --human-readable \
+            --partial \
+            --partial-dir=.rsync-partial \
+            --delete \
+            --ignore-errors \
+            --rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=no" \
+            $exclude_args \
+            "$REMOTE_USER@$REMOTE_HOST:$backup_dir/" "$target_dir/" 2>&1 | tee -a "$LOG_FILE" | tee "$rsync_output_file"
+        
+        local rsync_output=$(cat "$rsync_output_file")
+        rm -f "$rsync_output_file"
+        
+        local rsync_exit_code=$?
+        
+        # Clean up files that caused permission denied errors from backup destination
+        log_message "Cleaning up files that caused permission denied errors from backup destination for $backup_dir"
+        echo "$rsync_output" | grep "Permission denied" | while read line; do
+            # Extract file path from permission denied error
+            local file_path=$(echo "$line" | sed -n 's/.*send_files failed to open "\([^"]*\)".*/\1/p')
+            if [ -n "$file_path" ]; then
+                # Convert remote path to local backup path
+                local local_file_path="$target_dir/${file_path#$backup_dir/}"
+                if [ -e "$local_file_path" ]; then
+                    log_message "Removing problematic file from backup: $local_file_path"
+                    rm -rf "$local_file_path" 2>/dev/null || log_message "WARNING: Could not remove $local_file_path"
+                fi
+            fi
+        done
+        if [ $rsync_exit_code -eq 0 ]; then
+            log_message "Successfully backed up $backup_dir"
+        elif [ $rsync_exit_code -eq 24 ]; then
+            log_message "Backup of $backup_dir completed with warnings (some files vanished during transfer)"
+        else
+            log_message "ERROR: Backup of $backup_dir failed with exit code: $rsync_exit_code"
+            overall_success=false
+        fi
+    done
+    
+    if [ "$overall_success" = true ]; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+# Main script execution starts here
+
+# Set up signal handlers for cleanup
+trap cleanup INT TERM
+
+# Parse command line arguments
+FORCE_SYNC=false
+DRY_RUN=false
+KILL_EXISTING=false
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --force)
+            FORCE_SYNC=true
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=true
+            shift
+            ;;
+        --kill-existing)
+            KILL_EXISTING=true
+            shift
+            ;;
+        --help)
+            echo "Usage: $0 [--force] [--dry-run] [--kill-existing] [--help]"
+            echo "  --force         Force sync even if another appears to be running"
+            echo "  --dry-run       Perform a trial run with no changes made"
+            echo "  --kill-existing Kill any existing sync processes first"
+            echo "  --help          Show this help message"
+            echo ""
+            echo "Environment variables:"
+            echo "  REMOTE_HOST     Remote host IP/hostname (default: 192.168.2.73)"
+            echo "  REMOTE_USER     Remote username (default: backup)"
+            echo "  SSH_KEY         SSH private key path (default: .ssh/id_rsa)"
+            echo "  BACKUP_DIRS     Space-separated list of directories to backup (default: /home /etc /opt)"
+            echo "  EXCLUDE_PATTERNS Space-separated list of patterns to exclude (default: .DS_Store Thumbs.db *.tmp *.part .rsync-partial node_modules/ download/ .cache/ **/.cache/)"
+            exit 0
+            ;;
+        *)
+            log_message "ERROR: Unknown option: $1"
+            exit 1
+            ;;
+    esac
+done
+
+# Kill existing processes if requested
+if [ "$KILL_EXISTING" = true ]; then
+    kill_existing_syncs
+fi
+
+# Check if sync is already running (unless forced or after killing existing)
+if [ "$FORCE_SYNC" = false ] && [ "$KILL_EXISTING" = false ] && check_sync_running; then
+    log_message "Sync already in progress. Use --force to override or --kill-existing to terminate running syncs."
+    exit 1
+fi
+
+# Check prerequisites
+if ! check_prerequisites; then
+    log_message "ERROR: Prerequisites check failed"
+    exit 1
+fi
+
+# Create lock file
+create_lock
+
+    # Add dry-run option if requested
+    if [ "$DRY_RUN" = true ]; then
+        log_message "Performing dry run (no actual changes will be made)"
+        log_message "Backup directories: $BACKUP_DIRS"
+        
+        exclude_args=$(build_exclude_args)
+        log_message "Using exclude patterns: $exclude_args"
+        overall_success=true
+        
+        # Dry-run each directory separately
+        for backup_dir in $BACKUP_DIRS; do
+            dir_name=$(basename "$backup_dir")
+            target_dir="$LOCAL_TARGET/$dir_name"
+            
+            log_message "Dry-run backup of $backup_dir to $target_dir"
+            
+            rsync -avzn \
+                --stats \
+                --ignore-errors \
+                --rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=no" \
+                $exclude_args \
+                "$REMOTE_USER@$REMOTE_HOST:$backup_dir/" "$target_dir/" 2>&1 | tee -a "$LOG_FILE"
+            
+            rsync_exit_code=$?
+            if [ $rsync_exit_code -ne 0 ] && [ $rsync_exit_code -ne 24 ]; then
+                log_message "ERROR: Dry-run of $backup_dir failed with exit code: $rsync_exit_code"
+                overall_success=false
+            fi
+        done
+        
+        if [ "$overall_success" = true ]; then
+            sync_result=0
+        else
+            sync_result=1
+        fi
+    else
+        # Perform actual backup
+        perform_sync
+        sync_result=$?
+    fi
+
+# Remove lock file
+remove_lock
+
+# Clean up temporary exclude file
+rm -f "/tmp/rsync_exclude_$$"
+
+# Log completion status
+if [ $sync_result -eq 0 ]; then
+    log_message "Sync completed successfully"
+    exit 0
+elif [ $sync_result -eq 24 ]; then
+    log_message "Sync completed with warnings (some files vanished during transfer)"
+    exit 0
+else
+    log_message "Sync failed with exit code: $sync_result"
+    exit $sync_result
+fi

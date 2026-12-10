@@ -1,0 +1,268 @@
+#!/bin/ash
+# infra_replica: SSH probe watchdog
+INFRA_ENV="${INFRA_ENV:-/etc/infra_replica.env}"
+[ -f "$INFRA_ENV" ] && . "$INFRA_ENV"
+
+REMOTE_HOST="${SSH_DOG_REMOTE_HOST:-192.168.2.88}"
+REMOTE_USER="${SSH_DOG_REMOTE_USER:-download}"
+SSH_PASSWORD="${SSH_DOG_SSH_PASSWORD:-download}"
+CHECK_INTERVAL="${SSH_DOG_CHECK_INTERVAL:-30}"
+PING_TIMEOUT="${SSH_DOG_PING_TIMEOUT:-5}"
+SSH_TIMEOUT="${SSH_DOG_SSH_TIMEOUT:-10}"
+MAX_RETRIES="${SSH_DOG_MAX_RETRIES:-3}"
+BACKOFF_TIME="${SSH_DOG_BACKOFF_TIME:-300}"
+
+# State variables
+CONSECUTIVE_FAILURES=0
+LAST_SUCCESS=0
+CONNECTION_STATE="unknown"
+LOG_PREFIX="ssh-watchdog"
+
+# Logging function
+log() {
+    local level="$1"
+    shift
+    logger -t "$LOG_PREFIX" -p "daemon.$level" "$@"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [$level] $@" >&2
+}
+
+# Log system diagnostic information
+log_system_info() {
+    log "debug" "=== System Diagnostic Information ==="
+    log "debug" "Current time: $(date)"
+    log "debug" "Uptime: $(uptime)"
+    log "debug" "Network interfaces:"
+    ip addr show 2>/dev/null | grep -E "inet |UP" | while read line; do
+        log "debug" "  $line"
+    done
+    log "debug" "Routing table:"
+    ip route show 2>/dev/null | while read line; do
+        log "debug" "  $line"
+    done
+    log "debug" "Processes using network:"
+    netstat -tuln 2>/dev/null | head -10 | while read line; do
+        log "debug" "  $line"
+    done
+    log "debug" "=== End System Diagnostic Information ==="
+}
+
+# Check if network is available
+check_network() {
+    # First check if we have any network interfaces up (except loopback)
+    if ! ip route | grep -q "default"; then
+        log "warn" "No default route available - network interface may be down"
+        return 1
+    fi
+    
+    # Check if we can resolve the remote host (only for hostnames, not IP addresses)
+    if ! echo "$REMOTE_HOST" | grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+        # This is a hostname, not an IP address, so check DNS resolution
+        if ! nslookup "$REMOTE_HOST" >/dev/null 2>&1; then
+            log "warn" "Cannot resolve hostname $REMOTE_HOST - DNS issue"
+            return 1
+        fi
+    fi
+    
+    # Ping the remote host with detailed error capture
+    local ping_output
+    if ping_output=$(ping -c 1 -W "$PING_TIMEOUT" "$REMOTE_HOST" 2>&1); then
+        return 0
+    else
+        log "warn" "Remote host $REMOTE_HOST not reachable - ping failed: $ping_output"
+        return 1
+    fi
+}
+
+# Check if SSH service is available
+check_ssh_service() {
+    # Try to contact SSH service (port 22) with detailed error capture
+    local nc_output
+    if nc_output=$(nc -z -w 3 "$REMOTE_HOST" 22 2>&1); then
+        return 0
+    else
+        log "warn" "SSH service not available on $REMOTE_HOST:22 - netcat failed: $nc_output"
+        
+        # Try alternative port check methods
+        if command -v telnet >/dev/null 2>&1; then
+            if ! run_with_timeout 3 telnet "$REMOTE_HOST" 22 </dev/null >/dev/null 2>&1; then
+                log "warn" "SSH port 22 not accessible via telnet"
+            fi
+        fi
+        
+        return 1
+    fi
+}
+
+# Check SSH connectivity and authentication
+check_ssh_connectivity() {
+    # Test SSH connection with password authentication and detailed error capture
+    local ssh_output
+    local ssh_exit_code
+    
+    # Capture both stdout and stderr from SSH command using run_with_timeout
+    ssh_output=$(run_with_timeout "$SSH_TIMEOUT" sshpass -p "$SSH_PASSWORD" ssh -y \
+           -o StrictHostKeyChecking=no \
+           "$REMOTE_USER@$REMOTE_HOST" \
+           "echo 'SSH connection successful'" 2>&1)
+    ssh_exit_code=$?
+    
+    if [ $ssh_exit_code -eq 0 ]; then
+        return 0
+    else
+        # Log detailed error information based on exit code
+        case $ssh_exit_code in
+            124)
+                log "warn" "SSH connection to $REMOTE_USER@$REMOTE_HOST timed out after ${SSH_TIMEOUT}s"
+                ;;
+            255)
+                log "warn" "SSH connection to $REMOTE_USER@$REMOTE_HOST failed - network or host unreachable"
+                log "debug" "SSH error details: $ssh_output"
+                ;;
+            1)
+                log "warn" "SSH connection to $REMOTE_USER@$REMOTE_HOST failed - authentication or permission denied"
+                log "debug" "SSH error details: $ssh_output"
+                ;;
+            *)
+                log "warn" "SSH connection to $REMOTE_USER@$REMOTE_HOST failed with exit code $ssh_exit_code"
+                log "debug" "SSH error details: $ssh_output"
+                ;;
+        esac
+        return 1
+    fi
+}
+
+# Function to run command with timeout (fallback if timeout command not available)
+run_with_timeout() {
+    local timeout_duration="$1"
+    shift
+    
+    if command -v timeout >/dev/null 2>&1; then
+        # Use timeout command if available
+        timeout "$timeout_duration" "$@"
+    else
+        # Fallback: run in background with kill after timeout
+        local cmd_pid
+        "$@" &
+        cmd_pid=$!
+        
+        # Wait for command or timeout
+        local count=0
+        while [ $count -lt "$timeout_duration" ]; do
+            if ! kill -0 "$cmd_pid" 2>/dev/null; then
+                wait "$cmd_pid"
+                return $?
+            fi
+            sleep 1
+            count=$((count + 1))
+        done
+        
+        # Kill the command if it's still running
+        kill -TERM "$cmd_pid" 2>/dev/null
+        sleep 1
+        kill -KILL "$cmd_pid" 2>/dev/null
+        wait "$cmd_pid" 2>/dev/null
+        return 124  # timeout exit code
+    fi
+}
+
+# Main monitoring function
+monitor_connection() {
+    log "info" "Starting SSH watchdog for $REMOTE_USER@$REMOTE_HOST"
+    
+    # Check if sshpass is available
+    if ! command -v sshpass >/dev/null 2>&1; then
+        log "error" "sshpass command not found. Please install sshpass package."
+        exit 1
+    fi
+    
+    while true; do
+        local current_time=$(date +%s)
+        local should_attempt_connection=true
+        
+        # Check if we're in backoff period after consecutive failures
+        if [ $CONSECUTIVE_FAILURES -ge $MAX_RETRIES ]; then
+            local time_since_last_failure=$((current_time - LAST_SUCCESS))
+            if [ $time_since_last_failure -lt $BACKOFF_TIME ]; then
+                local remaining=$((BACKOFF_TIME - time_since_last_failure))
+                log "info" "In backoff period, waiting ${remaining}s before retry"
+                should_attempt_connection=false
+            else
+                log "info" "Backoff period expired, resuming connection attempts"
+                CONSECUTIVE_FAILURES=0
+            fi
+        fi
+        
+        if [ "$should_attempt_connection" = true ]; then
+            # Check network connectivity
+            if ! check_network; then
+                log "warn" "Network not available, waiting for network recovery..."
+                CONNECTION_STATE="network_down"
+                CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
+            else
+                # Check SSH service availability
+                if ! check_ssh_service; then
+                    log "warn" "SSH service not available, waiting for service recovery..."
+                    CONNECTION_STATE="service_down"
+                    CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
+                else
+                    # Check SSH connectivity
+                    if ! check_ssh_connectivity; then
+                        log "warn" "SSH connection failed, attempting to reconnect..."
+                        CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
+                        CONNECTION_STATE="connection_failed"
+                        log "warn" "Connection attempt failed (${CONSECUTIVE_FAILURES}/${MAX_RETRIES})"
+                        
+                        # Log additional diagnostic information
+                        if [ $CONSECUTIVE_FAILURES -eq 1 ]; then
+                            log "info" "First connection failure - starting diagnostic checks"
+                            # Check if sshpass is still available
+                            if ! command -v sshpass >/dev/null 2>&1; then
+                                log "error" "sshpass command no longer available!"
+                            fi
+                            # Check if password variable is set
+                            if [ -z "$SSH_PASSWORD" ]; then
+                                log "error" "SSH_PASSWORD variable is empty!"
+                            fi
+                            # Log system information for troubleshooting
+                            log_system_info
+                        elif [ $CONSECUTIVE_FAILURES -eq $MAX_RETRIES ]; then
+                            log "error" "Maximum retry attempts reached - logging system state"
+                            log_system_info
+                        fi
+                    else
+                        # Everything is healthy
+                        if [ "$CONNECTION_STATE" != "connected" ]; then
+                            log "info" "SSH connection is healthy and accessible"
+                            if [ $CONSECUTIVE_FAILURES -gt 0 ]; then
+                                log "info" "Connection recovered after $CONSECUTIVE_FAILURES failed attempts"
+                            fi
+                            CONNECTION_STATE="connected"
+                            CONSECUTIVE_FAILURES=0
+                            LAST_SUCCESS=$current_time
+                        fi
+                    fi
+                fi
+            fi
+        fi
+        
+        # Wait before next check
+        sleep "$CHECK_INTERVAL"
+    done
+}
+
+# Signal handlers
+handle_signal() {
+    log "info" "Received termination signal, shutting down SSH watchdog..."
+    exit 0
+}
+
+# Set up signal handlers
+trap handle_signal TERM INT
+
+# Start monitoring
+monitor_connection
+
+
+
+
+

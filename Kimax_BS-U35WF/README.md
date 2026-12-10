@@ -1,53 +1,53 @@
 # Kimax_BS-U35WF
 
-Host-side **full OpenWrt backup** for the Kimax BS-U35WF (board `kimax,u35wf`). Not auto-installed — run after review.
+Host-side tools and firmware skill for the Kimax BS-U35WF (board `kimax,u35wf`). Not auto-installed — run after review.
 
 ## Layout
 
-| File | Purpose |
+| Path | Purpose |
 |------|---------|
-| `backup.sh` | SSH into the router, build wipe-restore archive, optionally pull locally |
+| `backup/` | OpenWrt wipe-restore archive (`backup.sh` + algorithm + tests) |
+| `backup.sh` | Symlink → `backup/backup.sh` |
+| `BACKUP_ALGORITHM.md` | Symlink → `backup/ALGORITHM.md` |
+| `infra_replica/` | Ground install of LAN sync/watchdog/NFS onto the Kimax |
+| `postinstall/` | Replayable 25.12+/SNAPSHOT bring-up (`postinstall.sh` + `apply.sh`) |
+| `tests/run.sh` | Run **both** characterization suites |
+| `tests-backup` | Symlink → `backup/tests` |
+| `tests-infra_replica` | Symlink → `infra_replica/tests` |
+| `SKILL.md` | Agent skill: flash / recover / verify |
+| `FIRMWARE.md` | Living field notes |
 | `README.md` | This file |
 
-## Usage
+Agents: load `SKILL.md` before OpenWrt work on this device; update `FIRMWARE.md` / `SKILL.md` when new facts appear (see root `AGENTS.md`).
+
+## Router backup
 
 ```bash
-chmod +x ~/dotfiles/Kimax_BS-U35WF/backup.sh
 ~/dotfiles/Kimax_BS-U35WF/backup.sh
+# details: backup/README.md
+~/dotfiles/Kimax_BS-U35WF/backup/tests/run.sh
 ```
 
-Defaults: `root@192.168.2.36`, remote parent `/mnt/sda1`, local pull `~/backups/`.
+## Postinstall (after stock 25.12+ / SNAPSHOT flash)
 
 ```bash
-OPENWRT_HOST=root@192.168.2.36 \
-OPENWRT_LOCAL_DIR=~/backups \
-~/dotfiles/Kimax_BS-U35WF/backup.sh --host root@192.168.2.36
+# on router (USB or /etc/kimax), or from laptop once SSH works:
+~/dotfiles/Kimax_BS-U35WF/postinstall/apply.sh -H root@192.168.2.37
+# details: postinstall/README.md
 ```
 
-| Flag | Meaning |
-|------|---------|
-| `-H` / `--host` | SSH target |
-| `-r` / `--remote-base` | On-router parent (needs free space; USB recommended) |
-| `-o` / `--local-dir` | Where to pull the `.tgz` |
-| `--no-pull` | Leave archive only on the router |
-| `--no-keep-remote` | Delete remote dir+tgz after a successful pull |
+## LAN infra (sync from LAN hosts → Kimax USB)
 
-## What the archive includes
+```bash
+cd ~/dotfiles/Kimax_BS-U35WF/infra_replica
+cp -n .env.example .env
+./install.sh          # SSH, else UART
+# details: infra_replica/README.md + ALGORITHM.md
+./tests/run.sh
+```
 
-- Official `sysupgrade -b` tarball (LuCI / `sysupgrade -r`)
-- Package lists, full UCI, overlay `etc` + custom scripts (`sync`, `sync-wh`, `ssh-dog`, …)
-- Dropbear + `/root/.ssh` keys, `passwd`/`shadow`, cron, exports, init customs
-- `RESTORE.md` with post-wipe steps
+## All tests
 
-**Not** included: USB payload (`/mnt/sda1/nfs`, `wh`, logs) — that lives on the disk and survives a flash if the drive stays attached.
-
-## Caveats
-
-1. Needs working **SSH key** auth to the router (`BatchMode=yes`); password prompts will fail the script.
-2. Overlay flash is small — always write the backup to **USB** (`/mnt/sda1`) unless you know otherwise.
-3. Wi‑Fi PSK and SSH private keys are inside the archive; treat `~/backups/openwrt-backup-*.tgz` as secret.
-4. Staged raw copies under `_staged/openwrt/u35wf/` are inspect-only; this package is the runnable backup tool.
-
-## Restore
-
-See `RESTORE.md` inside a generated backup directory (also summarized after each run).
+```bash
+~/dotfiles/Kimax_BS-U35WF/tests/run.sh
+```

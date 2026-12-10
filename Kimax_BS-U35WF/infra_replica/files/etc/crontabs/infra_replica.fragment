@@ -1,0 +1,4 @@
+# infra_replica cron (merged into /etc/crontabs/root by install)
+0 16 * * * find /mnt/sda1/nfs -type d -name ".rsync-partial" 2>/dev/null | sed 's|/\.rsync-partial$||' | sort -u > /mnt/sda1/folders.txt
+0 18 * * * /usr/bin/sync-nfs
+0 22 * * * /usr/bin/sync-wh
