@@ -55,7 +55,8 @@ assert_grep() {
 	_label=$1
 	_pat=$2
 	_file=$3
-	if grep -qE "$_pat" "$_file" 2>/dev/null; then
+	# -- ends options: patterns may start with '-' (e.g. --exclude-from=)
+	if grep -qE -e "$_pat" -- "$_file" 2>/dev/null; then
 		PASS=$((PASS + 1))
 		printf '  PASS %s\n' "$_label"
 	else
@@ -282,12 +283,22 @@ fake_ps_line() {
 	printf '%s\n' "$*" >>"$FAKE_STATE/ps_lines"
 }
 
-# Start a process whose /proc/PID/comm matches "sync" (lock live-path).
+# Start a process whose /proc/PID/comm matches $1 (default sync-nfs).
 # Must NOT be called inside $() — bash waits for bg jobs started in command substitution.
 # Sets BLOCKER_PID; also writes $TEST_TMP/blocker.pid.
 start_sync_comm_blocker() {
-	python3 -c 'import ctypes,time; ctypes.CDLL(None).prctl(15,b"sync",0,0,0); time.sleep(120)' &
+	_comm=${1:-sync-nfs}
+	# PR_SET_NAME needs a writable buffer; CDLL("libc.so.6") is reliable on Linux
+	# TASK_COMM_LEN is 16 bytes including NUL — keep names short
+	python3 -c "import ctypes,time; b=ctypes.create_string_buffer(b'''$_comm'''); ctypes.CDLL('libc.so.6').prctl(15,b,0,0,0); time.sleep(120)" &
 	BLOCKER_PID=$!
+	_i=0
+	while [ "$_i" -lt 50 ]; do
+		_c=$(tr -d '\0\n' <"/proc/$BLOCKER_PID/comm" 2>/dev/null || true)
+		[ "$_c" = "$_comm" ] && break
+		sleep 0.02
+		_i=$((_i + 1))
+	done
 	echo "$BLOCKER_PID" >"$TEST_TMP/blocker.pid"
 }
 
@@ -308,7 +319,6 @@ SSH_KEY=$_key
 ARCH_LOCAL_TARGET=$TEST_TMP/out_nfs
 ARCH_LOG_FILE=$TEST_TMP/log_nfs
 ARCH_LOCK_FILE=$TEST_TMP/lock_nfs
-ARCH_MAX_LOCK_AGE=${ARCH_MAX_LOCK_AGE:-14400}
 ARCH_SSH_TIMEOUT=2
 ARCH_RSYNC_TIMEOUT=5
 ARCH_EXCLUDE_PATTERNS=".DS_Store *.tmp"
@@ -325,7 +335,6 @@ SSH_KEY=$_key
 WH_LOCAL_TARGET=$TEST_TMP/out_wh
 WH_LOG_FILE=$TEST_TMP/log_wh
 WH_LOCK_FILE=$TEST_TMP/lock_wh
-WH_MAX_LOCK_AGE=${WH_MAX_LOCK_AGE:-14400}
 WH_SSH_TIMEOUT=2
 WH_RSYNC_TIMEOUT=5
 WH_BACKUP_DIRS="/home /etc /opt"
@@ -333,8 +342,11 @@ WH_EXCLUDE_PATTERNS=".DS_Store *.tmp"
 EOF
 }
 
+INFRA_LIB_DIR="$PKG_DIR/files/usr/lib/infra_replica"
+
 run_sync_nfs() {
 	export INFRA_ENV="$1"
+	export INFRA_LIB="$INFRA_LIB_DIR"
 	shift
 	# OpenWrt ash ≈ dash
 	if command -v dash >/dev/null 2>&1; then
@@ -346,6 +358,7 @@ run_sync_nfs() {
 
 run_sync_wh() {
 	export INFRA_ENV="$1"
+	export INFRA_LIB="$INFRA_LIB_DIR"
 	shift
 	if command -v dash >/dev/null 2>&1; then
 		dash "$INFRA_BIN/sync-wh" "$@"

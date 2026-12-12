@@ -25,7 +25,7 @@ run_sync_wh "$ENVF" --help >"$TEST_TMP/help.txt" 2>&1
 ec=$?
 set -e
 assert_eq "wh_help_exit" "0" "$ec"
-assert_grep "wh_help_backup_dirs" "BACKUP_DIRS" "$TEST_TMP/help.txt"
+assert_grep "wh_help_backup_dirs" "WH_BACKUP_DIRS|BACKUP_DIRS" "$TEST_TMP/help.txt"
 
 setup
 set +e
@@ -77,15 +77,24 @@ assert_file "wh_target_etc" "$TEST_TMP/out_wh/etc"
 assert_file "wh_target_opt" "$TEST_TMP/out_wh/opt"
 assert_not_file "wh_lock_cleared" "$TEST_TMP/lock_wh"
 
-# --- rsync exit swallowed in perform_sync (pipeline $? = tee / rm) ---
+# --- rsync exit preserved (24 ok; other errors fail the job) ---
 setup
 fake_set rsync_exit 24
 set +e
 run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
-assert_eq "wh_exit_24_swallowed" "0" "$ec"
-assert_grep "wh_exit_24_says_ok" "Sync completed successfully" "$TEST_TMP/out.txt"
+assert_eq "wh_exit_24_ok" "0" "$ec"
+assert_grep "wh_exit_24_warn" "vanished|warnings" "$TEST_TMP/out.txt"
+
+setup
+fake_set rsync_exit 23
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_exit_23_ok" "0" "$ec"
+assert_grep "wh_exit_23_warn" "warnings|exit 23" "$TEST_TMP/out.txt"
 
 setup
 fake_set rsync_exit 11
@@ -93,8 +102,8 @@ set +e
 run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
-assert_eq "wh_exit_fail_swallowed" "0" "$ec"
-assert_grep "wh_exit_fail_says_ok" "Sync completed successfully" "$TEST_TMP/out.txt"
+assert_eq "wh_exit_fail" "1" "$ec"
+assert_grep "wh_exit_fail_msg" "failed with exit code: 11" "$TEST_TMP/out.txt"
 
 # --- permission-denied cleanup removes local copy ---
 setup
@@ -114,7 +123,7 @@ assert_grep "wh_perm_log" "Removing problematic file|Permission denied" "$TEST_T
 
 # --- lock blocks / force / kill-existing ---
 setup
-start_sync_comm_blocker
+start_sync_comm_blocker sync-wh
 blocker=$BLOCKER_PID
 echo "$blocker" >"$TEST_TMP/lock_wh"
 set +e
@@ -126,7 +135,7 @@ wait "$blocker" 2>/dev/null || true
 assert_eq "wh_lock_blocks" "1" "$ec"
 
 setup
-start_sync_comm_blocker
+start_sync_comm_blocker sync-wh
 blocker=$BLOCKER_PID
 echo "$blocker" >"$TEST_TMP/lock_wh"
 set +e
@@ -157,13 +166,13 @@ assert_grep "wh_dry_avzn" "avzn" "$FAKE_STATE/rsync_argv.log"
 count=$(grep -c . "$FAKE_STATE/rsync_argv.log" || true)
 assert_eq "wh_dry_three" "3" "$count"
 
-# --- dry-run: rsync fail also swallowed via tee pipeline ---
+# --- dry-run: rsync fail must surface ---
 setup
 fake_set rsync_exit 5
 set +e
 run_sync_wh "$ENVF" --dry-run >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
-assert_eq "wh_dry_run_fail_swallowed" "0" "$ec"
+assert_eq "wh_dry_run_fail" "1" "$ec"
 
 summary test_sync_wh

@@ -3,6 +3,20 @@
 INFRA_ENV="${INFRA_ENV:-/etc/infra_replica.env}"
 [ -f "$INFRA_ENV" ] && . "$INFRA_ENV"
 
+INFRA_LIB="${INFRA_LIB:-/usr/lib/infra_replica}"
+[ -f "$INFRA_LIB/common.sh" ] || {
+	echo "error: missing $INFRA_LIB/common.sh" >&2
+	exit 1
+}
+[ -f "$INFRA_LIB/backoff.sh" ] || {
+	echo "error: missing $INFRA_LIB/backoff.sh" >&2
+	exit 1
+}
+# shellcheck disable=SC1090
+. "$INFRA_LIB/common.sh"
+# shellcheck disable=SC1090
+. "$INFRA_LIB/backoff.sh"
+
 NFS_SERVER="${NFS_SERVER:-192.168.2.88}"
 NFS_PATH="${NFS_PATH:-/mnt/arch}"
 MOUNT_POINT="${MOUNT_POINT:-/mnt/nfs}"
@@ -16,6 +30,7 @@ BACKOFF_TIME="${NFS_WD_BACKOFF_TIME:-300}"
 # State variables
 CONSECUTIVE_FAILURES=0
 LAST_SUCCESS=0
+LAST_FAILURE=0
 MOUNT_STATE="unknown"
 LOG_PREFIX="nfs-watchdog"
 
@@ -131,40 +146,6 @@ unmount_nfs() {
     return 1
 }
 
-# Function to run command with timeout (fallback if timeout command not available)
-run_with_timeout() {
-    local timeout_duration="$1"
-    shift
-    
-    if command -v timeout >/dev/null 2>&1; then
-        # Use timeout command if available
-        timeout "$timeout_duration" "$@"
-    else
-        # Fallback: run in background with kill after timeout
-        local cmd_pid
-        "$@" &
-        cmd_pid=$!
-        
-        # Wait for command or timeout
-        local count=0
-        while [ $count -lt "$timeout_duration" ]; do
-            if ! kill -0 "$cmd_pid" 2>/dev/null; then
-                wait "$cmd_pid"
-                return $?
-            fi
-            sleep 1
-            count=$((count + 1))
-        done
-        
-        # Kill the command if it's still running
-        kill -TERM "$cmd_pid" 2>/dev/null
-        sleep 1
-        kill -KILL "$cmd_pid" 2>/dev/null
-        wait "$cmd_pid" 2>/dev/null
-        return 124  # timeout exit code
-    fi
-}
-
 # Mount the NFS share
 mount_nfs() {
     # Ensure mount point directory exists
@@ -225,17 +206,14 @@ monitor_mount() {
         local current_time=$(date +%s)
         local should_attempt_mount=true
         
-        # Check if we're in backoff period after consecutive failures
-        if [ $CONSECUTIVE_FAILURES -ge $MAX_RETRIES ]; then
-            local time_since_last_failure=$((current_time - LAST_SUCCESS))
-            if [ $time_since_last_failure -lt $BACKOFF_TIME ]; then
-                local remaining=$((BACKOFF_TIME - time_since_last_failure))
-                log "info" "In backoff period, waiting ${remaining}s before retry"
-                should_attempt_mount=false
-            else
-                log "info" "Backoff period expired, resuming mount attempts"
-                CONSECUTIVE_FAILURES=0
-            fi
+        # Backoff after consecutive failures (clock = LAST_FAILURE, not LAST_SUCCESS)
+        if in_backoff "$CONSECUTIVE_FAILURES" "$LAST_FAILURE" "$current_time" "$MAX_RETRIES" "$BACKOFF_TIME"; then
+            remaining=$((BACKOFF_TIME - (current_time - LAST_FAILURE)))
+            log "info" "In backoff period, waiting ${remaining}s before retry"
+            should_attempt_mount=false
+        elif [ "$CONSECUTIVE_FAILURES" -ge "$MAX_RETRIES" ]; then
+            log "info" "Backoff period expired, resuming mount attempts"
+            CONSECUTIVE_FAILURES=0
         fi
         
         if [ "$should_attempt_mount" = true ]; then
@@ -256,6 +234,7 @@ monitor_mount() {
                             MOUNT_STATE="mounted"
                         else
                             CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
+                            LAST_FAILURE=$current_time
                             MOUNT_STATE="mount_failed"
                             log "warn" "Mount attempt failed (${CONSECUTIVE_FAILURES}/${MAX_RETRIES})"
                         fi
@@ -265,12 +244,15 @@ monitor_mount() {
                             log "info" "NFS mount is healthy and accessible"
                             MOUNT_STATE="mounted"
                             CONSECUTIVE_FAILURES=0
+                            LAST_SUCCESS=$current_time
                         fi
                     fi
                 fi
             fi
         fi
         
+        [ "${INFRA_WATCHDOG_ONCE:-0}" = 1 ] && exit 0
+
         # Wait before next check
         sleep "$CHECK_INTERVAL"
     done

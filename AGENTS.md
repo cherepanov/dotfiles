@@ -9,6 +9,7 @@ Personal configs and small system scripts. Prefer the smallest publishable diff;
 | `bin/` | Installers and standalone scripts |
 | `bash/`, `mpv/`, `cosmic-de/`, … | Published configs + package `README.md` (not auto-installed) |
 | `Kimax_BS-U35WF/` | Firmware skill + `backup/` (router archive) + `infra_replica/` (LAN sync install) |
+| `xiaomi_15c/` | Redmi 15C (`dew`) post-flash skill: host check, debloat, F-Droid APKs, app lists |
 | `etc/` | Templates installed under `/etc` by `bin/*` helpers |
 | `_staged/` | Gitignored inbox of raw copies to inspect — not the publish target |
 
@@ -16,10 +17,7 @@ Package details: `bash/README.md`, `mpv/README.md`, `cosmic-de/README.md`, `Kima
 
 ## Kimax U35WF (OpenWrt)
 
-When flashing, recovering, measuring, or debugging OpenWrt on the Kimax BS-U35WF (`kimax,u35wf`):
-
-1. **Load** `Kimax_BS-U35WF/SKILL.md` (and `FIRMWARE.md` as needed) before acting.
-2. **Update** that skill/notes in the same session if you learn a new fact or approach, or if a documented claim/procedure is outdated or wrong. Prefer editing `FIRMWARE.md` for field notes; change `SKILL.md` when the workflow itself changes.
+→ [`Kimax_BS-U35WF/AGENTS.md`](Kimax_BS-U35WF/AGENTS.md)
 
 ## Publish a config
 

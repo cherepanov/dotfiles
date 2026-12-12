@@ -1,0 +1,29 @@
+# Packages to remove for user 0 (pm uninstall -k --user 0).
+# Redmi 15C / dew / HyperOS RU — from 2026-12-11 session.
+# Lines: package  # optional comment
+
+com.miui.msa.global              # MIUI System Ads
+com.miui.analytics               # telemetry
+com.xiaomi.mipicks               # GetApps
+com.mi.globalminusscreen         # App Vault
+com.miui.android.fashiongallery  # lock-screen carousel
+com.facebook.appmanager
+com.facebook.services
+com.facebook.system
+com.tiktok.manager
+com.mi.globalbrowser             # Mi Browser
+com.miui.player                  # Mi Music
+com.miui.videoplayer             # Mi Video
+ru.tele2.mytele2
+ru.rostel                        # Rostelecom
+com.xiaomi.glgm                  # Game Center
+com.mi.appfinder
+com.miui.yellowpage
+com.google.android.videos        # Google TV
+com.google.android.apps.tachyon  # Meet
+com.miui.cleaner                 # Cleaner (ads)
+com.miui.miservice               # Services & feedback
+com.miui.thirdappassistant
+com.miui.securityadd             # Security extras / recommendations
+com.xiaomi.discover              # Discover / promo updater
+com.xiaomi.aiasst.vision         # AI vision assistant

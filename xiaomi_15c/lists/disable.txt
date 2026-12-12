@@ -1,0 +1,3 @@
+# If uninstall returns Failure [-1000], disable instead (pm disable-user --user 0).
+
+com.miui.weather2                # Xiaomi Weather (uninstall blocked on product/data-app)

@@ -14,11 +14,12 @@ Host-side tools and firmware skill for the Kimax BS-U35WF (board `kimax,u35wf`).
 | `tests/run.sh` | Run **both** characterization suites |
 | `tests-backup` | Symlink → `backup/tests` |
 | `tests-infra_replica` | Symlink → `infra_replica/tests` |
+| `AGENTS.md` | Agent instructions for this package |
 | `SKILL.md` | Agent skill: flash / recover / verify |
 | `FIRMWARE.md` | Living field notes |
 | `README.md` | This file |
 
-Agents: load `SKILL.md` before OpenWrt work on this device; update `FIRMWARE.md` / `SKILL.md` when new facts appear (see root `AGENTS.md`).
+Agents: follow `AGENTS.md` (load `SKILL.md` before OpenWrt work; run tests after each change).
 
 ## Router backup
 
@@ -42,6 +43,8 @@ Agents: load `SKILL.md` before OpenWrt work on this device; update `FIRMWARE.md`
 cd ~/dotfiles/Kimax_BS-U35WF/infra_replica
 cp -n .env.example .env
 ./install.sh          # SSH, else UART
+# on wh2 (backup@ host), once:
+sudo ./setup-wh-host.sh
 # details: infra_replica/README.md + ALGORITHM.md
 ./tests/run.sh
 ```

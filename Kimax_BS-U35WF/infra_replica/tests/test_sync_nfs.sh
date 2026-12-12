@@ -25,6 +25,7 @@ ec=$?
 set -e
 assert_eq "nfs_help_exit" "0" "$ec"
 assert_grep "nfs_help_usage" "Usage:" "$TEST_TMP/help.txt"
+assert_grep "nfs_help_arch_host" "ARCH_REMOTE_HOST" "$TEST_TMP/help.txt"
 
 setup
 set +e
@@ -87,15 +88,15 @@ assert_not_file "nfs_lock_cleared" "$TEST_TMP/lock_nfs"
 assert_file "nfs_rsync_logged" "$FAKE_STATE/rsync_argv.log"
 assert_grep "nfs_rsync_delete" "delete" "$FAKE_STATE/rsync_argv.log"
 
-# --- rsync non-zero ignored today (no pipefail: $? is tee) ---
+# --- rsync exit codes preserved (vanished=24 still ok; real errors fail) ---
 setup
 fake_set rsync_exit 24
 set +e
 run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
-assert_eq "nfs_exit_24_swallowed" "0" "$ec"
-assert_grep "nfs_exit_24_says_ok" "Sync completed successfully" "$TEST_TMP/out.txt"
+assert_eq "nfs_exit_24_ok" "0" "$ec"
+assert_grep "nfs_exit_24_warn" "vanished|warnings" "$TEST_TMP/out.txt"
 
 setup
 fake_set rsync_exit 23
@@ -103,12 +104,22 @@ set +e
 run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
-assert_eq "nfs_exit_23_swallowed" "0" "$ec"
-assert_grep "nfs_exit_23_says_ok" "Sync completed successfully" "$TEST_TMP/out.txt"
+assert_eq "nfs_exit_23_fails" "23" "$ec"
+assert_grep "nfs_exit_23_msg" "failed with exit code: 23" "$TEST_TMP/out.txt"
 
-# --- lock: live PID with comm sync blocks ---
+# --- missing INFRA_LIB/common.sh fails fast ---
 setup
-start_sync_comm_blocker
+mkdir -p "$TEST_TMP/empty_lib"
+set +e
+INFRA_ENV=$ENVF INFRA_LIB=$TEST_TMP/empty_lib dash "$INFRA_BIN/sync-nfs" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_missing_lib_exit" "1" "$ec"
+assert_grep "nfs_missing_lib_msg" "missing .*common\.sh|common\.sh" "$TEST_TMP/out.txt"
+
+# --- lock: live PID with comm sync-nfs blocks ---
+setup
+start_sync_comm_blocker sync-nfs
 blocker=$BLOCKER_PID
 echo "$blocker" >"$TEST_TMP/lock_nfs"
 set +e
@@ -120,9 +131,22 @@ wait "$blocker" 2>/dev/null || true
 assert_eq "nfs_lock_live_blocks" "1" "$ec"
 assert_grep "nfs_lock_live_msg" "already in progress" "$TEST_TMP/out.txt"
 
+# --- lock: bare busybox-style comm "sync" must NOT block ---
+setup
+start_sync_comm_blocker sync
+blocker=$BLOCKER_PID
+echo "$blocker" >"$TEST_TMP/lock_nfs"
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+kill "$blocker" 2>/dev/null || true
+wait "$blocker" 2>/dev/null || true
+assert_eq "nfs_lock_bare_sync_ok" "0" "$ec"
+
 # --- lock: --force overrides live lock ---
 setup
-start_sync_comm_blocker
+start_sync_comm_blocker sync-nfs
 blocker=$BLOCKER_PID
 echo "$blocker" >"$TEST_TMP/lock_nfs"
 set +e
@@ -176,13 +200,107 @@ set -e
 assert_eq "nfs_kill_existing_ok" "0" "$ec"
 assert_grep "nfs_kill_msg" "Killing existing" "$TEST_TMP/out.txt"
 
-# --- dry-run: current ash bug (top-level local) ---
+# --- dry-run works (no top-level local) ---
 setup
 set +e
 run_sync_nfs "$ENVF" --dry-run >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
-assert_eq "nfs_dry_run_broken_exit" "2" "$ec"
-assert_grep "nfs_dry_run_local_bug" "local: not in a function|local: can only be used" "$TEST_TMP/out.txt"
+assert_eq "nfs_dry_run_ok" "0" "$ec"
+assert_grep "nfs_dry_run_msg" "dry run|Dry run|Performing dry" "$TEST_TMP/out.txt"
+assert_grep "nfs_dry_avzn" "avzn" "$FAKE_STATE/rsync_argv.log"
+
+# --- dry-run: rsync fail must surface ---
+setup
+fake_set rsync_exit 5
+set +e
+run_sync_nfs "$ENVF" --dry-run >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_dry_run_fail" "5" "$ec"
+
+# --- excludes: no literal quotes in --exclude args ---
+setup
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_exclude_ok" "0" "$ec"
+assert_grep "nfs_exclude_from" "--exclude-from=" "$FAKE_STATE/rsync_argv.log"
+# literal quote characters must not wrap a --exclude= pattern
+if grep -qE "--exclude='" "$FAKE_STATE/rsync_argv.log"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL nfs_exclude_no_literal_quotes\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS nfs_exclude_no_literal_quotes\n'
+fi
+
+# --- lock: live unrelated PID must not block (empty NFS_SOURCE must not match-all) ---
+setup
+# blocker whose comm is NOT sync*
+python3 -c 'import time; time.sleep(120)' &
+unrelated=$!
+echo "$unrelated" >"$TEST_TMP/lock_nfs"
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+kill "$unrelated" 2>/dev/null || true
+wait "$unrelated" 2>/dev/null || true
+assert_eq "nfs_unrelated_lock_pid_ok" "0" "$ec"
+
+# --- --kill-existing kills real sync-nfs comm; spares sync-wh / bare sync ps lines ---
+setup
+start_sync_comm_blocker sync-nfs
+own=$BLOCKER_PID
+fake_ps_line "$own root /usr/bin/sync-nfs"
+fake_ps_line "9001 root /usr/bin/sync-wh --force"
+fake_ps_line "9002 root sync"
+set +e
+run_sync_nfs "$ENVF" --kill-existing >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+kill "$own" 2>/dev/null || true
+wait "$own" 2>/dev/null || true
+assert_eq "nfs_kill_scoped_exit" "0" "$ec"
+assert_grep "nfs_kill_own_script" "Killing sync script PID: ${own}" "$TEST_TMP/out.txt"
+if grep -q "Killing sync script PID: 9001" "$TEST_TMP/out.txt"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL nfs_kill_spares_sync_wh\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS nfs_kill_spares_sync_wh\n'
+fi
+if grep -q "Killing sync script PID: 9002" "$TEST_TMP/out.txt"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL nfs_kill_spares_busybox_sync\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS nfs_kill_spares_busybox_sync\n'
+fi
+
+# --- RSYNC_TIMEOUT wraps the transfer ---
+setup
+# tiny timeout; fake rsync ignores it but argv/path should still invoke timeout or record wrap
+# We assert the sync still succeeds; deeper wrap checked via helper unit below if present.
+# Force timeout binary into PATH that records invocation of long runs.
+cat >"$TEST_TMP/bin/timeout" <<'EOF'
+#!/bin/sh
+# timeout DUR cmd...
+echo "timeout_argv $*" >>"${FAKE_STATE}/timeout_log"
+shift
+exec "$@"
+EOF
+chmod +x "$TEST_TMP/bin/timeout"
+sed -i 's|^ARCH_RSYNC_TIMEOUT=.*|ARCH_RSYNC_TIMEOUT=7|' "$ENVF"
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_timeout_wrap_exit" "0" "$ec"
+assert_file "nfs_timeout_log" "$FAKE_STATE/timeout_log"
+assert_grep "nfs_timeout_dur" " 7 |^timeout_argv 7" "$FAKE_STATE/timeout_log"
+assert_grep "nfs_timeout_rsync" "rsync" "$FAKE_STATE/timeout_log"
 
 summary test_sync_nfs

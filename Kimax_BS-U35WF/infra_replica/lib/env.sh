@@ -1,6 +1,3 @@
-# Sourced by on-device scripts. INFRA_ENV defaults to /etc/infra_replica.env
-INFRA_ENV="${INFRA_ENV:-/etc/infra_replica.env}"
-if [ -f "$INFRA_ENV" ]; then
-	# shellcheck disable=SC1090
-	. "$INFRA_ENV"
-fi
+# Deprecated host stub — use files/usr/lib/infra_replica/env.sh (what install ships).
+# shellcheck disable=SC1091
+. "$(CDPATH= cd -- "$(dirname "$0")/../files/usr/lib/infra_replica" && pwd)/env.sh"

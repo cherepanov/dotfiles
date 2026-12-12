@@ -19,6 +19,8 @@ OPENWRT_HOST=root@192.168.2.99
 UART_DEVICE=/dev/ttyUSB9
 UART_BAUD=57600
 UART_USB_TGZ=/mnt/sda1/infra_replica.tgz
+UART_HOST_USB=/media/ac/KIMAX
+INFRA_STAGING=/tmp/should-not-ship
 ARCH_REMOTE_HOST=192.168.2.88
 WH_REMOTE_HOST=192.168.2.73
 ENABLE_SSH_DOG=0
@@ -53,6 +55,22 @@ else
 	PASS=$((PASS + 1))
 	printf '  PASS pack_strips_UART_DEVICE\n'
 fi
+if grep -qE '^UART_HOST_USB=' "$work/.staging/infra_replica.env"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL pack_strips_UART_HOST_USB\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS pack_strips_UART_HOST_USB\n'
+fi
+if grep -qE '^INFRA_STAGING=' "$work/.staging/infra_replica.env"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL pack_strips_INFRA_STAGING\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS pack_strips_INFRA_STAGING\n'
+fi
+assert_file "pack_backoff_lib" "$work/.staging/files/usr/lib/infra_replica/backoff.sh"
+assert_file "pack_common_lib" "$work/.staging/files/usr/lib/infra_replica/common.sh"
 
 # --- install-remote into fake root ---
 root=$TEST_TMP/root
@@ -76,6 +94,8 @@ assert_file "remote_sync_wh" "$root/usr/bin/sync-wh"
 assert_file "remote_ssh_dog" "$root/usr/bin/ssh-dog"
 assert_file "remote_nfs_wd" "$root/usr/bin/nfs-watchdog.sh"
 assert_file "remote_env" "$root/etc/infra_replica.env"
+assert_file "remote_backoff" "$root/usr/lib/infra_replica/backoff.sh"
+assert_file "remote_common" "$root/usr/lib/infra_replica/common.sh"
 assert_file "remote_exports" "$root/etc/exports"
 assert_file "remote_init_ssh" "$root/etc/init.d/ssh-dog"
 # sync must be symlink now
@@ -104,5 +124,19 @@ STAGING="$TEST_TMP/missing" INFRA_ROOT="$root" dash "$INSTALL_REMOTE" >"$TEST_TM
 ec=$?
 set -e
 assert_eq "remote_missing_staging" "1" "$ec"
+
+# --- install.sh falls back to tar when rsync path is not viable ---
+assert_grep "install_tar_fallback" "rsync unavailable|tar czf" "$work/install.sh"
+assert_grep "install_checks_remote_rsync" "command -v rsync" "$work/install.sh"
+
+# --- setup-wh-host.sh present + bash -n ---
+assert_file "setup_wh_host_script" "$PKG_DIR/setup-wh-host.sh"
+set +e
+bash -n "$PKG_DIR/setup-wh-host.sh"
+ec=$?
+set -e
+assert_eq "setup_wh_host_syntax" "0" "$ec"
+assert_grep "setup_wh_host_nologin" "nologin" "$PKG_DIR/setup-wh-host.sh"
+assert_grep "setup_wh_host_authorized" "authorized_keys" "$PKG_DIR/setup-wh-host.sh"
 
 summary test_install

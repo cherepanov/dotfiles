@@ -1,0 +1,20 @@
+# Never remove / never disable. Safety + known keepers from this phone.
+
+# Core (brick / lockout risk)
+com.android.systemui
+com.android.settings
+com.android.phone
+com.android.providers.settings
+com.miui.home
+com.miui.securitycenter
+com.miui.securitycore
+com.xiaomi.account
+com.xiaomi.finddevice
+com.google.android.gms
+com.android.vending
+
+# User keepers (RU / bank / 2FA)
+ru.gosuslugi.goskey              # Госключ
+com.idamob.tinkoff.android       # T-Bank
+ru.yandex.key                    # Yandex ID / Key
+com.google.android.apps.authenticator2

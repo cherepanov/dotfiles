@@ -1,0 +1,6 @@
+# From first session capture (2026-12-11). Refresh with scripts/snapshot-apps.sh after next setup.
+note=pre-final; packages-*.txt copied mid-session; see snapshot-after-debloat.md for labeled third-party
+model=25078RA3EY
+device=dew
+name=dew_ru
+incremental=OS3.0.306.0.WBNRUXM

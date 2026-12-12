@@ -1,0 +1,47 @@
+# All non-stock (pm list packages -3) apps to restore/verify after flash,
+# minus intentionally removed/disabled ones, plus F-Droid installs.
+# Source snapshot: packages-third-party.txt (2026-12-11 session).
+# Format: package  # label
+
+# --- account / bank / 2FA ---
+ru.gosuslugi.goskey                         # Госключ
+com.idamob.tinkoff.android                  # T-Bank
+ru.yandex.key                               # Yandex ID (Key)
+com.google.android.apps.authenticator2      # Authenticator
+
+# --- Yandex / messenger ---
+ru.oneme.app                                # MAX
+com.yandex.browser                          # Yandex Browser
+ru.yandex.mail                              # Yandex Mail
+ru.yandex.yandexmaps                        # Yandex Maps
+ru.yandex.weatherplugin                     # Y.Weather
+
+# --- Google (user-flagged on this ROM) ---
+com.google.android.apps.nbu.files           # Files by Google
+com.google.android.contactkeys              # Contact Keys
+com.google.android.safetycore               # Android System SafetyCore
+com.google.android.verifier                 # Android Developer Verifier
+
+# --- Xiaomi / product data-apps treated as user apps ---
+com.android.deskclock                       # Clock
+com.android.soundrecorder                   # Recorder
+com.miui.calculator                         # Calculator
+com.miui.compass                            # Compass
+com.miui.mediaeditor                        # Gallery Editor
+com.miui.screenrecorder                     # Screen Recorder
+com.xiaomi.calendar                         # Calendar
+com.xiaomi.midrop                           # ShareMe
+com.xiaomi.scanner                          # Scanner
+cn.wps.xiaomi.abroad.lite                   # Mi Doc Viewer (WPS)
+com.gamma.scan                              # QR & Barcode Scanner
+
+# --- F-Droid (not on stock; see fdroid-apks.tsv) ---
+com.simplemobiletools.launcher              # Simple Launcher
+org.fossify.clock                           # Fossify Clock
+
+# Intentionally NOT listed (removed or disabled this session):
+#   com.miui.weather2          → disable.txt
+#   ru.tele2.mytele2           → debloat.txt
+#   ru.rostel                  → debloat.txt
+#   com.google.android.videos  → debloat.txt (system)
+#   com.google.android.apps.tachyon → debloat.txt (system)
