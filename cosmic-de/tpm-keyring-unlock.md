@@ -48,19 +48,35 @@ Enter means yes. Yes rewrites `gdm-fingerprint`, which COSMIC never reads, and t
 
 On `Proceed with all of the above?`, Enter accepts. The plan should name `cosmic-greeter`. Type the login password when it seals the keyring.
 
-Log out and back in with a finger. The keyring prompt should stay away.
+Log out and back in with a finger.
+
+## Lock screen drops to a password
+
+COSMIC lock and login share one PAM conversation (`cosmic-greeter` includes `common-auth`). Fingerprint runs first and blocks. The password field replaces it when `pam_fprintd` gives up, and the password box stays hidden while a finger is still expected.
+
+The package line is one try and 10 seconds, so a missed press or a short wait shows the password field. This machine uses five tries and 30 seconds each. Options have to sit before any `#`. The old backup line put `max-tries=15 timeout=3` after a `#`, so those numbers never reached the module.
+
+```bash
+sudo sed -i 's/pam_fprintd.so max-tries=1 timeout=10 # debug/pam_fprintd.so max-tries=5 timeout=30/' /usr/share/pam-configs/fprintd
+sudo pam-auth-update --package
+grep fprintd /etc/pam.d/common-auth
+```
+
+The next lock reads it. A `libpam-fprintd` upgrade can restore the profile file. `pam-auth-update` keeps option changes it finds in `common-auth`, so check the grep after an upgrade. The cost of the longer wait is that a password you actually want to type waits until those tries are used up.
 
 ## Fingerprint disappeared after install
 
-The installer records that it disabled the `fprintd` PAM profile. Put it back:
+The installer records that it disabled the `fprintd` PAM profile. Put it back, then apply the five-try line above if the profile file is back to `max-tries=1 timeout=10`:
 
 ```bash
 sudo pam-auth-update --enable fprintd
 ```
 
-Log out. That restores the package default (one try, 10 second wait). The line this machine had before the installer was 15 tries and a 3 second wait; that lives only in `/etc/pam.d/common-auth.bak-<timestamp>` from the install run.
-
 Re-running `install.sh` can offer to disable the profile again. Answer so `pam_fprintd` stays in `common-auth`.
+
+## Keyring password after the finger works
+
+The session lock runs `cosmic-greeter` as the logged-in user. `/usr/local/sbin/tpm-keyring-unseal` is mode `0700` and owned by root, so the lock screen cannot run it (`exit 127` in the journal) and the keyring password is not injected. The greetd login at boot runs that stack as root, so unseal can work there. The helper stays root-only on purpose. This guide does not change that.
 
 ## Later
 

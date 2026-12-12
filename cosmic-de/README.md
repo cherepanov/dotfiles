@@ -50,7 +50,7 @@ Fingerprint login on COSMIC leaves the GNOME keyring locked, because the finger 
 ~/dotfiles/cosmic-de/tpm-keyring-setup.sh
 ```
 
-Re-run after each reboot until it launches the installer. On `Let the reader try 3 times…?` type `n`, or fingerprint leaves `common-auth` and the greeter falls back to a password. Details, firmware clicks, and how to put fingerprint back: `tpm-keyring-unlock.md`.
+Re-run after each reboot until it launches the installer. On `Let the reader try 3 times…?` type `n`, or fingerprint leaves `common-auth` and the greeter falls back to a password. The lock screen stays on the finger for 5 tries and 30 seconds each; the commands are in `tpm-keyring-unlock.md`.
 
 ## Already elsewhere in this repo
 
