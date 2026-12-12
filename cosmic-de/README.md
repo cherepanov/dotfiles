@@ -6,10 +6,13 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 
 | Path | Purpose |
 |------|---------|
-| `install.sh` | Ubuntu: add hepp3n PPA, install `cosmic-session`, set `cosmic-greeter`, run shortcut import |
+| `install.sh` | Ubuntu: add hepp3n PPA, install `cosmic-session`, set `cosmic-greeter`, run shortcut import + KDE Connect Flatpak |
 | `import-gnome-shortcuts.sh` | GNOME/Ubuntu keybindings → COSMIC `custom` RON; also Caps Lock layout switch via `CosmicComp` `xkb_config` |
+| `install-kdeconnect.sh` | User Flatpak: COSMIC remote + `io.github.hepp3n.kdeconnect` ([upstream](https://github.com/cosmic-ext-orbit/kdeconnect)) |
 | `shortcuts/custom` | Snapshot of live COSMIC custom shortcuts after import + tweaks |
 | `intel-lpmd-cosmic.md` | Notes only (not installed by `install.sh`) |
+| `tpm-keyring-setup.sh` | Optional. Signed kernel + Secure Boot, then [tpm-keyring-unlock](https://github.com/dmitriitimoshenko/tpm-keyring-unlock) for fingerprint → login keyring |
+| `tpm-keyring-unlock.md` | Guide for that script (not installed by `install.sh`) |
 
 ## Install on Ubuntu (like this machine)
 
@@ -19,11 +22,35 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 ~/dotfiles/cosmic-de/install.sh --keep-gdm
 # also Disable overlapping stock COSMIC Super+… bindings during import:
 ~/dotfiles/cosmic-de/install.sh --disable-old-keys
+# skip Cosmic KDE Connect Flatpak:
+~/dotfiles/cosmic-de/install.sh --skip-kdeconnect
 ```
 
-Does: `ppa:hepp3n/cosmic-epoch` → `apt install cosmic-session` (with recommends) → enable `cosmic-greeter` as display manager → `import-gnome-shortcuts.sh` as your user.
+Does: `ppa:hepp3n/cosmic-epoch` → `apt install cosmic-session` (with recommends) → enable `cosmic-greeter` as display manager → `import-gnome-shortcuts.sh` as your user → `install-kdeconnect.sh`.
 
-Does **not** install lid-suspend, tb-wakeup, or intel-lpmd.
+Does **not** install lid-suspend, tb-wakeup, intel-lpmd, or TPM keyring unlock.
+
+## Cosmic KDE Connect only
+
+```bash
+~/dotfiles/cosmic-de/install-kdeconnect.sh
+# if UFW is on but you manage firewall yourself:
+~/dotfiles/cosmic-de/install-kdeconnect.sh --skip-firewall
+# if COSMIC Flatpak remote pull fails (checksum errors), build from git:
+~/dotfiles/cosmic-de/install-kdeconnect.sh --from-source
+```
+
+Then: **COSMIC Settings → Desktop → Panel → Configure Panel Applets → add KDE Connect**. Conflicts with distro `kdeconnect` (same ports); the script removes that package if installed. Flatpak is preferred; source fallback needs `libxkbcommon-dev`, `libdbus-1-dev`, and a recent rustc (≥1.93).
+
+## Optional: TPM login-keyring unlock
+
+Fingerprint login on COSMIC leaves the GNOME keyring locked, because the finger never supplies the keyring password. `tpm-keyring-setup.sh` switches GRUB to a signed kernel, walks Secure Boot on, then runs upstream `install.sh`. Skip it when the disk is encrypted.
+
+```bash
+~/dotfiles/cosmic-de/tpm-keyring-setup.sh
+```
+
+Re-run after each reboot until it launches the installer. On `Let the reader try 3 times…?` type `n`, or fingerprint leaves `common-auth` and the greeter falls back to a password. Details, firmware clicks, and how to put fingerprint back: `tpm-keyring-unlock.md`.
 
 ## Already elsewhere in this repo
 
@@ -59,8 +86,10 @@ cp -a ~/dotfiles/cosmic-de/shortcuts/custom \
 2. **Built-in GNOME media-keys** (not only customs) are mapped via a fixed Ubuntu-ish block (Ctrl+Alt+T → `cosmic-term`, Super+L lock, Super+arrows, etc.), not a full schema dump.
 3. **`shortcuts/custom`** may contain absolute paths (e.g. flameshot under `${HOME}/opt/...`); adjust after install.
 4. **Caps Lock** becomes layout toggle (`grp:caps_toggle`); it is no longer Caps Lock. Cosmic Settings may overwrite `xkb_config` if you change Input Devices later.
-5. **`intel-lpmd`** is optional system package docs only — no installer here.
-6. **cosmic-switch-less** (Alt+Tab overlay) lives under `~/opt/cosmic-switch-less-*` + `~/.local/bin`; third-party binary, not vendored.
+5. **KDE Connect** Flatpak needs the panel applet added manually once; `sshfs` is required for Browse Device.
+6. **`intel-lpmd`** is optional system package docs only — no installer here.
+7. **TPM keyring unlock** needs Secure Boot and a signed kernel. Answering yes to the upstream "3 times" prompt removes fingerprint from `common-auth`. See `tpm-keyring-unlock.md`.
+7. **cosmic-switch-less** (Alt+Tab overlay) lives under `~/opt/cosmic-switch-less-*` + `~/.local/bin`; third-party binary, not vendored.
 
 ## Dropped vs home
 
@@ -68,5 +97,6 @@ cp -a ~/dotfiles/cosmic-de/shortcuts/custom \
 |-----------|--------|
 | `~/cm_sh.sh` | Published as `import-gnome-shortcuts.sh` |
 | `~/intel-lpmd-cosmic.md` | Copied |
+| `~/tpm-keyring-setup.sh` | Published as `tpm-keyring-setup.sh` (home path is a symlink) |
 | `~/.config/cosmic/.../Shortcuts/v1/custom` | Snapshot under `shortcuts/custom` |
 | `~/opt/cosmic-switch-less-*` | Documented only (large upstream binary) |

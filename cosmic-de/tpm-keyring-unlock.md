@@ -1,0 +1,67 @@
+# TPM keyring unlock (optional)
+
+Not run by `install.sh`. Unlocks the GNOME login keyring after a fingerprint login on COSMIC, without blanking the keyring password. The password is sealed in the TPM to this machine's Secure Boot state (PCR 7). Upstream: [tpm-keyring-unlock](https://github.com/dmitriitimoshenko/tpm-keyring-unlock).
+
+This matches the machine the script was written for: ThinkPad P16s Gen 3, Ubuntu, COSMIC via `greetd`, `gnome-keyring`, Goodix fingerprint through `/etc/pam.d/common-auth`, unencrypted ext4 root, Intel PTT at `/dev/tpmrm0`. An encrypted disk does not need this. Blank the keyring password instead. The seal is not a substitute for full-disk encryption: someone with the laptop can still boot it and unseal the secret.
+
+## What the script does
+
+`tpm-keyring-setup.sh` is re-run after each reboot. It stops at the first thing still unfinished.
+
+| Boot | Script action |
+|------|----------------|
+| Unsigned kernel (`linux-image-unsigned-*`) | Point GRUB at the newest signed `linux-image-*` kernel. Same `xe.force_probe=7d55` command line. Reboot with Secure Boot still off. |
+| Signed kernel, Secure Boot off | Check the iGPU is on `xe`, print the firmware clicks, reboot into ThinkPad Setup. |
+| Signed kernel, Secure Boot on | Clone `~/tpm-keyring-unlock` and start its `install.sh`. |
+
+The first GRUB edit saves the previous defaults as `/etc/default/grub.bak-tpm-keyring-setup`.
+
+## Run
+
+```bash
+~/dotfiles/cosmic-de/tpm-keyring-setup.sh
+```
+
+Needs a terminal. It asks for sudo, then asks before each reboot.
+
+### Firmware (second run)
+
+ThinkPad Setup opens directly (`systemctl reboot --firmware-setup`):
+
+1. **Security → Secure Boot → Restore Factory Keys.** Setup Mode means the key database is empty, so Secure Boot cannot turn on until those keys are back.
+2. **Secure Boot: Enabled.**
+3. **Allow Microsoft 3rd Party UEFI CA: Enabled.** Ubuntu's bootloader is signed with that certificate. The label is sometimes "Microsoft UEFI CA".
+
+F10 saves and exits. An unsigned kernel in the GRUB menu fails the signature check. Leave it unselected.
+
+If Ubuntu does not boot, or the screen stays black: power on, F1, **Security → Secure Boot → Disabled**, F10, then run the script again.
+
+### Installer answers (third run)
+
+On this question, type `n`:
+
+```text
+Let the reader try 3 times per prompt instead of once? [Y/n]
+```
+
+Enter means yes. Yes rewrites `gdm-fingerprint`, which COSMIC never reads, and then removes `pam_fprintd` from `common-auth`. That is the fingerprint login.
+
+On `Proceed with all of the above?`, Enter accepts. The plan should name `cosmic-greeter`. Type the login password when it seals the keyring.
+
+Log out and back in with a finger. The keyring prompt should stay away.
+
+## Fingerprint disappeared after install
+
+The installer records that it disabled the `fprintd` PAM profile. Put it back:
+
+```bash
+sudo pam-auth-update --enable fprintd
+```
+
+Log out. That restores the package default (one try, 10 second wait). The line this machine had before the installer was 15 tries and a 3 second wait; that lives only in `/etc/pam.d/common-auth.bak-<timestamp>` from the install run.
+
+Re-running `install.sh` can offer to disable the profile again. Answer so `pam_fprintd` stays in `common-auth`.
+
+## Later
+
+A Secure Boot or signing-certificate change moves PCR 7 and the seal breaks. Re-seal with `~/tpm-keyring-unlock/bin/seal.sh`. Ordinary updates of a kernel signed by the same key do not.
