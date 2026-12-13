@@ -16,13 +16,13 @@ Personal configs and small system scripts.
 
 ## Lid close → suspend (COSMIC / dock)
 
-`logind` ignores the lid switch; **udev** runs `systemctl suspend` on lid close so **cosmic-comp**’s `handle-lid-switch` inhibitor does not block suspend with external displays.
+`logind` suspends on lid close (including docked / on AC). COSMIC greeter locks as part of sleep. The old udev `SW_LID` rule is removed on install — lid switch has no udev change uevents here; logind watches the input device.
 
 ```bash
 sudo ~/dotfiles/bin/install-lid-suspend.sh
 ```
 
-Files: `etc/systemd/logind.conf.d/50-lid-suspend.conf`, `etc/udev/rules.d/71-lid-suspend.rules`.
+File: `etc/systemd/logind.conf.d/50-lid-suspend.conf`.
 
 ## `bin/tb-wakeup-off.sh`
 

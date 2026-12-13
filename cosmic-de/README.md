@@ -56,7 +56,7 @@ Re-run after each reboot until it launches the installer. On `Let the reader try
 
 | Path | Role |
 |------|------|
-| `bin/install-lid-suspend.sh` + `etc/…/50-lid-suspend.conf` + `71-lid-suspend.rules` | Always suspend on lid close (bypass cosmic-comp inhibitor) |
+| `bin/install-lid-suspend.sh` + `etc/…/50-lid-suspend.conf` | Suspend (+ lock) on lid close via logind |
 | `bin/tb-wakeup-off.sh` + `bin/reinstall-tb-wakeup-service.sh` | Disable Thunderbolt dock wake during suspend |
 
 ## Import GNOME shortcuts only

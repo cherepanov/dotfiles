@@ -11,7 +11,7 @@ COSMIC stays the power UI. lpmd does not replace the Power page, screen blank, s
 | COSMIC Power mode: Performance, Balanced, Power Saver | power-profiles-daemon sets EPP and the firmware platform profile. lpmd reads that same profile and applies the matching line in the XML. |
 | Screen off after 10 minutes, then lock | `cosmic-idle` |
 | Suspend after 15 minutes on battery, 30 minutes on AC | `cosmic-idle` runs `systemctl suspend` |
-| Close the lid | `/etc/udev/rules.d/71-lid-suspend.rules` runs `systemctl suspend` |
+| Close the lid | `logind` (`50-lid-suspend.conf`) runs suspend |
 | Low-power CPU behavior while the machine is awake and idle | intel-lpmd, only when the active profile's default is not `-1` |
 
 The panel is on **Balanced** right now. In the Meteor Lake file that profile is forced off, so lpmd is running and doing nothing to the CPUs.
