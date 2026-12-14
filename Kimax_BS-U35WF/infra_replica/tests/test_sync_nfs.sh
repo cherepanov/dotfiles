@@ -391,6 +391,29 @@ else
 fi
 assert_grep "nfs_split_music_argv" "/mnt/arch/music/" "$FAKE_STATE/rsync_argv.log"
 assert_grep "nfs_split_books_argv" "/mnt/arch/books/" "$FAKE_STATE/rsync_argv.log"
+
+# excluded child basename (download/) must not be rsynced when splitting
+setup
+write_sync_nfs_env "$ENVF"
+printf '\nARCH_EXCLUDE_PATTERNS=".DS_Store *.tmp download/"\n' >>"$ENVF"
+echo 50000 >"$FAKE_STATE/find_count_mnt_arch"
+printf '%s\n' /mnt/arch/music /mnt/arch/download >"$FAKE_STATE/find_dirs"
+echo 100 >"$FAKE_STATE/find_count_mnt_arch_music"
+echo 100 >"$FAKE_STATE/find_count_mnt_arch_download"
+printf '%s\n' music download >"$FAKE_STATE/find_basenames"
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_skip_excluded_child_exit" "0" "$ec"
+assert_grep "nfs_skip_excluded_child_log" "Skipping excluded child:.*download" "$TEST_TMP/out.txt"
+if grep -q "/mnt/arch/download/" "$FAKE_STATE/rsync_argv.log"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL nfs_skip_excluded_child_argv\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS nfs_skip_excluded_child_argv\n'
+fi
 # stdin redirect: split while-read must not lose children (Dropbear has no -n)
 assert_grep "nfs_remote_ssh_stdin_null" "</dev/null" "$INFRA_LIB_DIR/common.sh"
 

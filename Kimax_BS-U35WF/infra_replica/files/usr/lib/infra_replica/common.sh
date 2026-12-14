@@ -493,6 +493,20 @@ rsync_oom_exit() {
 	[ "$1" -eq 12 ] || [ "$1" -eq 137 ]
 }
 
+# True if basename matches an EXCLUDE_PATTERNS entry (so split skips e.g. download/).
+child_basename_excluded() {
+	_cb=$1
+	_pat=
+	for _pat in $EXCLUDE_PATTERNS; do
+		_p=${_pat%/}
+		[ -n "$_p" ] || continue
+		case "$_cb" in
+		"$_p" | "$_pat") return 0 ;;
+		esac
+	done
+	return 1
+}
+
 # Recursive sync with file-count / OOM split.
 # usage: sync_remote_tree REMOTE_ABS LOCAL_ABS [depth [force_split]]
 # Use $1/$2 after recurse — globals would be clobbered by nested calls.
@@ -547,8 +561,12 @@ sync_remote_tree() {
 	_parent_local=$2
 	while IFS= read -r _child || [ -n "$_child" ]; do
 		[ -z "$_child" ] && continue
-		_have_dirs=1
 		_base=${_child##*/}
+		if child_basename_excluded "$_base"; then
+			log_message "Skipping excluded child: $_child"
+			continue
+		fi
+		_have_dirs=1
 		sync_remote_tree "$_child" "$_parent_local/$_base" $((_s_depth + 1)) 0
 		_ec=$?
 		if [ "$_ec" -ne 0 ] && [ "$_ec" -ne 24 ]; then
