@@ -15,7 +15,7 @@ Parent link: `../tests-infra_replica` → `tests/`.
 | `install.sh` | Host: pack + SSH install, UART/USB fallback |
 | `install-remote.sh` | Runs on the Kimax (`INFRA_ROOT=` for tests) |
 | `setup-wh-host.sh` | On **wh2** (LAN host): enable `backup` shell, Kimax key, ACL for `/home` |
-| `files/usr/bin/` | `sync-nfs`, `sync-wh`, `ssh-dog`, `nfs-watchdog.sh` |
+| `files/usr/bin/` | `sync-job`, `sync-nfs`, `sync-wh`, `ssh-dog`, `nfs-watchdog.sh` |
 | `files/usr/lib/infra_replica/` | `common.sh`, `backoff.sh`, `env.sh` |
 | `files/etc/` | init.d, exports, cron fragment |
 | `ALGORITHM.md` | Behavior baseline before refactor |
@@ -61,8 +61,9 @@ Then from the Kimax: `/usr/bin/sync-wh` (or wait for cron @22).
 
 | Piece | Default |
 |-------|---------|
-| `/usr/bin/sync-nfs` | Arch store → USB (`ARCH_*`) — **not** named `sync` |
-| `/usr/bin/sync-wh` | wh2 dirs → USB (`WH_*`) |
+| `/usr/bin/sync-job` | Run `SYNC_JOBS` rows (`ssh`/`nfs` proto + opts) |
+| `/usr/bin/sync-nfs` | Job `arch` → USB (`ARCH_*` or `SYNC_JOBS`) — **not** named `sync` |
+| `/usr/bin/sync-wh` | Jobs `wh_*` → USB (`WH_*` or `SYNC_JOBS`) |
 | `/usr/bin/ssh-dog` | Optional (`ENABLE_SSH_DOG=1`) |
 | `/usr/bin/nfs-watchdog.sh` | Optional (`ENABLE_NFS_WATCHDOG=1`) |
 | `/etc/infra_replica.env` | From `.env` (host-only UART/SSH keys stripped) |

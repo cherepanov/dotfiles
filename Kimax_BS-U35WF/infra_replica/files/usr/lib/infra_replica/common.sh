@@ -86,9 +86,18 @@ sync_wh_denied_local_path() {
 	esac
 }
 
-# stdin: ps lines → stdout: rsync rows for this job (user@host + LOCAL_TARGET dest).
+# stdin: ps lines → stdout: rsync rows for this job.
+# ssh transport: user@host + LOCAL_TARGET; local (nfs): LOCAL_TARGET only.
 filter_our_rsync_ps() {
-	if [ -z "$REMOTE_USER" ] || [ -z "$REMOTE_HOST" ] || [ -z "$LOCAL_TARGET" ]; then
+	if [ -z "$LOCAL_TARGET" ]; then
+		cat >/dev/null
+		return 0
+	fi
+	if [ "${SYNC_TRANSPORT:-ssh}" = local ]; then
+		grep rsync | grep -F "$LOCAL_TARGET"
+		return 0
+	fi
+	if [ -z "$REMOTE_USER" ] || [ -z "$REMOTE_HOST" ]; then
 		cat >/dev/null
 		return 0
 	fi
@@ -366,16 +375,25 @@ sync_drop_caches() {
 	echo 3 >"$SYNC_DROP_CACHES_PATH" 2>/dev/null || true
 }
 
+# Transport for sync_remote_tree / rsync_*: ssh (default) or local (nfs mount path).
+SYNC_TRANSPORT="${SYNC_TRANSPORT:-ssh}"
+
 # </dev/null: Dropbear ignores -n; must not steal stdin from split while-read.
 remote_ssh() {
 	run_with_timeout "${1:-0}" ssh -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
 		"$REMOTE_USER@$REMOTE_HOST" "$2" </dev/null
 }
 
-# Print regular-file count under remote absolute path.
+# Print regular-file count under source absolute path (remote via ssh, or local).
 remote_file_count() {
 	_rp=$1
 	sync_path_is_safe "$_rp" || return 1
+	if [ "$SYNC_TRANSPORT" = local ]; then
+		_out=$(find "$_rp" -type f 2>/dev/null | wc -l) || return 1
+		printf '%s\n' "$_out" | tr -dc '0-9'
+		[ -n "$(printf '%s\n' "$_out" | tr -dc '0-9')" ]
+		return $?
+	fi
 	_out=$(remote_ssh "${SYNC_COUNT_TIMEOUT:-0}" "find '$_rp' -type f 2>/dev/null | wc -l") || return 1
 	printf '%s\n' "$_out" | tr -dc '0-9'
 	[ -n "$(printf '%s\n' "$_out" | tr -dc '0-9')" ]
@@ -385,6 +403,10 @@ remote_file_count() {
 remote_list_dirs() {
 	_rp=$1
 	sync_path_is_safe "$_rp" || return 1
+	if [ "$SYNC_TRANSPORT" = local ]; then
+		find "$_rp" -mindepth 1 -maxdepth 1 -type d 2>/dev/null
+		return 0
+	fi
 	remote_ssh "${SYNC_COUNT_TIMEOUT:-0}" "find '$_rp' -mindepth 1 -maxdepth 1 -type d 2>/dev/null"
 }
 
@@ -392,8 +414,22 @@ remote_list_dirs() {
 remote_list_child_basenames() {
 	_rp=$1
 	sync_path_is_safe "$_rp" || return 1
+	if [ "$SYNC_TRANSPORT" = local ]; then
+		find "$_rp" -mindepth 1 -maxdepth 1 2>/dev/null | sed 's|.*/||'
+		return 0
+	fi
 	remote_ssh "${SYNC_COUNT_TIMEOUT:-0}" \
 		"find '$_rp' -mindepth 1 -maxdepth 1 2>/dev/null | sed 's|.*/||'"
+}
+
+# Source argv for rsync: local path or user@host:path/
+rsync_src_spec() {
+	_abs=$1
+	if [ "$SYNC_TRANSPORT" = local ]; then
+		printf '%s\n' "$_abs/"
+	else
+		printf '%s\n' "$REMOTE_USER@$REMOTE_HOST:$_abs/"
+	fi
 }
 
 # One rsync of remote_abs/ → local_abs/. Uses build_exclude_args + SYNC_*.
@@ -403,31 +439,37 @@ rsync_tree_once() {
 	sync_drop_caches
 	_exclude_args=$(build_exclude_args)
 	_skip=$(rsync_skip_compress_arg)
+	_src=$(rsync_src_spec "$_remote_abs")
 	_rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY"
 	if [ "${SYNC_DRY_RUN:-0}" = 1 ]; then
-		run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
-			--stats \
-			--human-readable \
-			--rsh="$_rsh" \
-			$_exclude_args \
-			$_skip \
-			${SYNC_RSYNC_EXTRA:-} \
-			"$REMOTE_USER@$REMOTE_HOST:$_remote_abs/" "$_local_abs/"
+		if [ "$SYNC_TRANSPORT" = local ]; then
+			run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
+				--stats --human-readable \
+				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				"$_src" "$_local_abs/"
+		else
+			run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
+				--stats --human-readable --rsh="$_rsh" \
+				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				"$_src" "$_local_abs/"
+		fi
 	else
-		run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
-			--stats \
-			--delete \
-			--human-readable \
-			--partial \
-			--partial-dir=.rsync-partial \
-			--rsh="$_rsh" \
-			$_exclude_args \
-			$_skip \
-			${SYNC_RSYNC_EXTRA:-} \
-			"$REMOTE_USER@$REMOTE_HOST:$_remote_abs/" "$_local_abs/"
+		if [ "$SYNC_TRANSPORT" = local ]; then
+			run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
+				--stats --delete --human-readable \
+				--partial --partial-dir=.rsync-partial \
+				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				"$_src" "$_local_abs/"
+		else
+			run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
+				--stats --delete --human-readable \
+				--partial --partial-dir=.rsync-partial --rsh="$_rsh" \
+				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				"$_src" "$_local_abs/"
+		fi
 	fi
 	_ec=$?
-	rm -f "$RUN_LOGGED_OUT"
+	[ "${SYNC_KEEP_RUN_LOGGED:-0}" = 1 ] || rm -f "$RUN_LOGGED_OUT"
 	return $_ec
 }
 
@@ -438,32 +480,37 @@ rsync_level_files() {
 	sync_drop_caches
 	_exclude_args=$(build_exclude_args)
 	_skip=$(rsync_skip_compress_arg)
+	_src=$(rsync_src_spec "$_remote_abs")
 	_rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY"
 	if [ "${SYNC_DRY_RUN:-0}" = 1 ]; then
-		run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
-			--stats \
-			--human-readable \
-			--exclude='*/' \
-			--rsh="$_rsh" \
-			$_exclude_args \
-			$_skip \
-			${SYNC_RSYNC_EXTRA:-} \
-			"$REMOTE_USER@$REMOTE_HOST:$_remote_abs/" "$_local_abs/"
+		if [ "$SYNC_TRANSPORT" = local ]; then
+			run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
+				--stats --human-readable --exclude='*/' \
+				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				"$_src" "$_local_abs/"
+		else
+			run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
+				--stats --human-readable --exclude='*/' --rsh="$_rsh" \
+				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				"$_src" "$_local_abs/"
+		fi
 	else
-		run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
-			--stats \
-			--human-readable \
-			--partial \
-			--partial-dir=.rsync-partial \
-			--exclude='*/' \
-			--rsh="$_rsh" \
-			$_exclude_args \
-			$_skip \
-			${SYNC_RSYNC_EXTRA:-} \
-			"$REMOTE_USER@$REMOTE_HOST:$_remote_abs/" "$_local_abs/"
+		if [ "$SYNC_TRANSPORT" = local ]; then
+			run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
+				--stats --human-readable --partial --partial-dir=.rsync-partial \
+				--exclude='*/' \
+				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				"$_src" "$_local_abs/"
+		else
+			run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
+				--stats --human-readable --partial --partial-dir=.rsync-partial \
+				--exclude='*/' --rsh="$_rsh" \
+				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				"$_src" "$_local_abs/"
+		fi
 	fi
 	_ec=$?
-	rm -f "$RUN_LOGGED_OUT"
+	[ "${SYNC_KEEP_RUN_LOGGED:-0}" = 1 ] || rm -f "$RUN_LOGGED_OUT"
 	return $_ec
 }
 

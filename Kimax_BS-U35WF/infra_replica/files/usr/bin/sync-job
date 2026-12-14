@@ -1,0 +1,75 @@
+#!/bin/ash
+# infra_replica: run configurable sync jobs (proto ssh|nfs)
+INFRA_ENV="${INFRA_ENV:-/etc/infra_replica.env}"
+[ -f "$INFRA_ENV" ] && . "$INFRA_ENV"
+
+INFRA_LIB="${INFRA_LIB:-/usr/lib/infra_replica}"
+[ -f "$INFRA_LIB/common.sh" ] && [ -f "$INFRA_LIB/jobs.sh" ] || {
+	echo "error: missing $INFRA_LIB/common.sh or jobs.sh" >&2
+	exit 1
+}
+# shellcheck disable=SC1090
+. "$INFRA_LIB/common.sh"
+# shellcheck disable=SC1090
+. "$INFRA_LIB/jobs.sh"
+
+SYNC_NAME=sync-job
+SYNC_PS_ERE='sync-job'
+SYNC_TEE_ERE='tee.*rsync_sync'
+
+cleanup() {
+	sync_interrupt_cleanup "${SYNC_EXCLUDE_FILE:-}"
+}
+trap cleanup INT TERM
+
+FORCE_SYNC=false
+DRY_RUN=false
+KILL_EXISTING=false
+JOB_IDS=
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	--force) FORCE_SYNC=true; shift ;;
+	--dry-run) DRY_RUN=true; shift ;;
+	--kill-existing) KILL_EXISTING=true; shift ;;
+	--help)
+		echo "Usage: $0 [--force] [--dry-run] [--kill-existing] [job_id...]"
+		echo "  No job_id: run every job in SYNC_JOBS (or legacy arch + wh_*)."
+		echo "  Line: id|proto|endpoint|remote|local|opt=val..."
+		echo "  proto: ssh (endpoint user@host) | nfs (endpoint host:/export)"
+		echo "  opts: split= max_files= excludes= timeout= log= lock= perm_scrub="
+		echo "        ignore_errors= mount= mountpoint= nfs_opts= key= (unknown=warn)"
+		exit 0
+		;;
+	--*)
+		log_message "ERROR: Unknown option: $1"
+		exit 1
+		;;
+	*)
+		JOB_IDS="$JOB_IDS $1"
+		shift
+		;;
+	esac
+done
+
+if [ -z "$(echo $JOB_IDS)" ]; then
+	if [ -n "${SYNC_JOBS:-}" ]; then
+		_tmp=$(mktemp)
+		printf '%s\n' "$SYNC_JOBS" >"$_tmp"
+		while IFS= read -r _line || [ -n "$_line" ]; do
+			_line=$(printf '%s' "$_line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+			[ -n "$_line" ] || continue
+			case "$_line" in \#*) continue ;; esac
+			JOB_IDS="$JOB_IDS ${_line%%|*}"
+		done <"$_tmp"
+		rm -f "$_tmp"
+	else
+		JOB_IDS="arch"
+		JOB_IDS="$JOB_IDS $(sync_job_default_wh_ids | tr '\n' ' ')"
+	fi
+fi
+
+# shellcheck disable=SC2086
+sync_jobs_run_ids $JOB_IDS
+sync_result=$?
+sync_exit_status "$sync_result"

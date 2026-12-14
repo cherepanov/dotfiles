@@ -89,8 +89,10 @@ STAGING="$work/.staging" INFRA_ROOT="$root" dash "$work/install-remote.sh" >"$TE
 ec=$?
 set -e
 assert_eq "remote_install_exit" "0" "$ec"
+assert_file "remote_sync_job" "$root/usr/bin/sync-job"
 assert_file "remote_sync_nfs" "$root/usr/bin/sync-nfs"
 assert_file "remote_sync_wh" "$root/usr/bin/sync-wh"
+assert_file "remote_jobs_lib" "$root/usr/lib/infra_replica/jobs.sh"
 assert_file "remote_ssh_dog" "$root/usr/bin/ssh-dog"
 assert_file "remote_nfs_wd" "$root/usr/bin/nfs-watchdog.sh"
 assert_file "remote_env" "$root/etc/infra_replica.env"

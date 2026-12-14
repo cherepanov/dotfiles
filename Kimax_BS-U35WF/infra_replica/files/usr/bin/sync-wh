@@ -1,116 +1,28 @@
 #!/bin/ash
-# infra_replica: wh2 → USB
+# infra_replica: wh2 → USB (job ids wh_*)
 INFRA_ENV="${INFRA_ENV:-/etc/infra_replica.env}"
 [ -f "$INFRA_ENV" ] && . "$INFRA_ENV"
 
 INFRA_LIB="${INFRA_LIB:-/usr/lib/infra_replica}"
-[ -f "$INFRA_LIB/common.sh" ] || {
-	echo "error: missing $INFRA_LIB/common.sh" >&2
+[ -f "$INFRA_LIB/common.sh" ] && [ -f "$INFRA_LIB/jobs.sh" ] || {
+	echo "error: missing $INFRA_LIB/common.sh or jobs.sh" >&2
 	exit 1
 }
 # shellcheck disable=SC1090
 . "$INFRA_LIB/common.sh"
+# shellcheck disable=SC1090
+. "$INFRA_LIB/jobs.sh"
 
-REMOTE_HOST="${WH_REMOTE_HOST:-192.168.2.73}"
-REMOTE_USER="${WH_REMOTE_USER:-backup}"
-SSH_KEY="${SSH_KEY:-/root/.ssh/id_rsa}"
-LOCAL_TARGET="${WH_LOCAL_TARGET:-/mnt/sda1/wh}"
-LOG_FILE="${WH_LOG_FILE:-/mnt/sda1/rsync_sync_wh.log}"
-LOCK_FILE="${WH_LOCK_FILE:-/var/run/rsync_sync_wh.lock}"
-SSH_TIMEOUT="${WH_SSH_TIMEOUT:-30}"
-RSYNC_TIMEOUT="${WH_RSYNC_TIMEOUT:-0}"
-BACKUP_DIRS="${WH_BACKUP_DIRS:-/home /etc /opt}"
 EXCLUDE_PATTERNS="${WH_EXCLUDE_PATTERNS:-.DS_Store Thumbs.db *.tmp *.part .rsync-partial node_modules/ download/ .cache/ .GPUCache/ .dotnet/ .config/google-chrome/ .config/google-chrome-beta/ .config/Cursor/ .cursor/ .config/Code/ .mozilla/ .thunderbird/ .local/share/Trash/ .cargo/ .rustup/ .npm/ .docker/ .ShaderCache/ .CachedData/ .Cache_Data/}"
+SSH_KEY="${SSH_KEY:-/root/.ssh/id_rsa}"
 
 SYNC_NAME=sync-wh
 SYNC_PS_ERE='sync-wh'
 SYNC_TEE_ERE='tee.*rsync_sync_wh'
-SYNC_EXCLUDE_FILE="/tmp/rsync_exclude_$$"
 
 cleanup() {
-	sync_interrupt_cleanup "$SYNC_EXCLUDE_FILE"
+	sync_interrupt_cleanup "${SYNC_EXCLUDE_FILE:-}"
 }
-
-check_prerequisites() {
-	sync_check_ssh_and_target || return 1
-	for backup_dir in $BACKUP_DIRS; do
-		if ! sync_path_is_safe "$backup_dir"; then
-			log_message "ERROR: Unsafe backup path in WH_BACKUP_DIRS: $backup_dir"
-			return 1
-		fi
-		if ! run_with_timeout "$SSH_TIMEOUT" ssh -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
-			"$REMOTE_USER@$REMOTE_HOST" "test -d '$backup_dir'" >/dev/null 2>&1; then
-			log_message "ERROR: Backup directory $backup_dir is not accessible on $REMOTE_HOST"
-			return 1
-		fi
-	done
-	return 0
-}
-
-perform_sync() {
-	log_message "Starting SSH backup from $REMOTE_USER@$REMOTE_HOST to $LOCAL_TARGET"
-	log_message "Backup directories: $BACKUP_DIRS"
-
-	_exclude_args=$(build_exclude_args)
-	log_message "Using exclude patterns: $_exclude_args"
-	_overall_success=true
-
-	for backup_dir in $BACKUP_DIRS; do
-		_dir_name=$(basename "$backup_dir")
-		_target_dir="$LOCAL_TARGET/$_dir_name"
-
-		log_message "Backing up $backup_dir to $_target_dir"
-		if ! mkdir -p "$_target_dir"; then
-			log_message "ERROR: Cannot create target directory $_target_dir"
-			_overall_success=false
-			continue
-		fi
-
-		sync_drop_caches
-		_skip=$(rsync_skip_compress_arg)
-		run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
-			--stats \
-			--human-readable \
-			--partial \
-			--partial-dir=.rsync-partial \
-			--delete \
-			--ignore-errors \
-			--rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
-			$_exclude_args \
-			$_skip \
-			"$REMOTE_USER@$REMOTE_HOST:$backup_dir/" "$_target_dir/"
-		_rsync_exit_code=$?
-
-		log_message "Cleaning up files that caused permission denied errors from backup destination for $backup_dir"
-		grep "Permission denied" "$RUN_LOGGED_OUT" | while read -r line; do
-			_file_path=$(echo "$line" | sed -n 's/.*send_files failed to open "\([^"]*\)".*/\1/p')
-			[ -n "$_file_path" ] || continue
-			_local_file_path=$(sync_wh_denied_local_path "$_target_dir" "$backup_dir" "$_file_path") || {
-				log_message "WARNING: Skipping unsafe Permission denied path: $_file_path"
-				continue
-			}
-			if [ -e "$_local_file_path" ]; then
-				log_message "Removing problematic file from backup: $_local_file_path"
-				rm -rf "$_local_file_path" 2>/dev/null || log_message "WARNING: Could not remove $_local_file_path"
-			fi
-		done
-		rm -f "$RUN_LOGGED_OUT"
-
-		if [ "$_rsync_exit_code" -eq 0 ]; then
-			log_message "Successfully backed up $backup_dir"
-		elif [ "$_rsync_exit_code" -eq 23 ] || [ "$_rsync_exit_code" -eq 24 ]; then
-			# 23: partial (e.g. Permission denied under /etc); 24: vanished sources
-			log_message "Backup of $backup_dir completed with warnings (rsync exit $_rsync_exit_code)"
-		else
-			log_message "ERROR: Backup of $backup_dir failed with exit code: $_rsync_exit_code"
-			_overall_success=false
-		fi
-	done
-
-	rm -f "$SYNC_EXCLUDE_FILE"
-	[ "$_overall_success" = true ]
-}
-
 trap cleanup INT TERM
 
 FORCE_SYNC=false
@@ -124,9 +36,7 @@ while [ $# -gt 0 ]; do
 	--kill-existing) KILL_EXISTING=true; shift ;;
 	--help)
 		echo "Usage: $0 [--force] [--dry-run] [--kill-existing] [--help]"
-		echo "  --force         Force sync even if another appears to be running"
-		echo "  --dry-run       Perform a trial run with no changes made"
-		echo "  --kill-existing Kill any existing sync processes first"
+		echo "  Runs job ids wh_* (SYNC_JOBS or legacy WH_BACKUP_DIRS)."
 		echo ""
 		echo "Environment variables (via /etc/infra_replica.env):"
 		echo "  WH_REMOTE_HOST   Remote host (default: 192.168.2.73)"
@@ -136,6 +46,7 @@ while [ $# -gt 0 ]; do
 		echo "  WH_RSYNC_TIMEOUT Seconds per dir (default: 0 = no limit)"
 		echo "  WH_EXCLUDE_PATTERNS  Space-separated exclude globs"
 		echo "  SYNC_SKIP_COMPRESS   / separated suffixes skipped by -z (default: media)"
+		echo "  SYNC_JOBS        Optional job table (id|proto|endpoint|remote|local|opts)"
 		exit 0
 		;;
 	*)
@@ -145,57 +56,12 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-[ "$KILL_EXISTING" = true ] && kill_existing_syncs
-
-if [ "$FORCE_SYNC" = false ] && [ "$KILL_EXISTING" = false ] && check_sync_running; then
-	log_message "Sync already in progress. Use --force to override or --kill-existing to terminate running syncs."
-	exit 1
+_ids=$(sync_job_default_wh_ids | tr '\n' ' ')
+# shellcheck disable=SC2086
+sync_jobs_run_ids $_ids
+sync_result=$?
+# Legacy sync-wh surfaced any hard failure as exit 1 (not raw rsync codes).
+if [ "$sync_result" -ne 0 ] && [ "$sync_result" -ne 24 ]; then
+	sync_result=1
 fi
-
-if ! check_prerequisites; then
-	log_message "ERROR: Prerequisites check failed"
-	exit 1
-fi
-
-[ "$FORCE_SYNC" = true ] && rm -f "$LOCK_FILE"
-create_lock
-
-if [ "$DRY_RUN" = true ]; then
-	log_message "Performing dry run (no actual changes will be made)"
-	log_message "Backup directories: $BACKUP_DIRS"
-	exclude_args=$(build_exclude_args)
-	log_message "Using exclude patterns: $exclude_args"
-	overall_success=true
-	for backup_dir in $BACKUP_DIRS; do
-		dir_name=$(basename "$backup_dir")
-		target_dir="$LOCAL_TARGET/$dir_name"
-		log_message "Dry-run backup of $backup_dir to $target_dir"
-		_skip=$(rsync_skip_compress_arg)
-		run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
-			--stats \
-			--ignore-errors \
-			--rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
-			$exclude_args \
-			$_skip \
-			"$REMOTE_USER@$REMOTE_HOST:$backup_dir/" "$target_dir/"
-		rsync_exit_code=$?
-		rm -f "$RUN_LOGGED_OUT"
-		if [ "$rsync_exit_code" -ne 0 ] && [ "$rsync_exit_code" -ne 23 ] && [ "$rsync_exit_code" -ne 24 ]; then
-			log_message "ERROR: Dry-run of $backup_dir failed with exit code: $rsync_exit_code"
-			overall_success=false
-		fi
-	done
-	rm -f "$SYNC_EXCLUDE_FILE"
-	if [ "$overall_success" = true ]; then
-		sync_result=0
-	else
-		sync_result=1
-	fi
-else
-	perform_sync
-	sync_result=$?
-fi
-
-remove_lock
-rm -f "$SYNC_EXCLUDE_FILE"
 sync_exit_status "$sync_result"

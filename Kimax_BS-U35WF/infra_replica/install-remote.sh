@@ -39,7 +39,7 @@ fi
 mkdir -p "$R/usr/bin" "$R/usr/lib/infra_replica" "$R/etc/init.d" "$R/etc/crontabs"
 cp -a "$FILES/usr/bin/." "$R/usr/bin/"
 cp -a "$FILES/usr/lib/infra_replica/." "$R/usr/lib/infra_replica/"
-chmod 755 "$R/usr/bin/sync-nfs" "$R/usr/bin/sync-wh" "$R/usr/bin/ssh-dog" "$R/usr/bin/nfs-watchdog.sh"
+chmod 755 "$R/usr/bin/sync-job" "$R/usr/bin/sync-nfs" "$R/usr/bin/sync-wh" "$R/usr/bin/ssh-dog" "$R/usr/bin/nfs-watchdog.sh"
 cp -a "$FILES/etc/init.d/ssh-dog" "$R/etc/init.d/ssh-dog"
 cp -a "$FILES/etc/init.d/nfs-watchdog" "$R/etc/init.d/nfs-watchdog"
 chmod 755 "$R/etc/init.d/ssh-dog" "$R/etc/init.d/nfs-watchdog"
@@ -107,6 +107,6 @@ fi
 
 echo "==> done"
 echo "    env: ${R}/etc/infra_replica.env"
-echo "    bins: sync-nfs sync-wh ssh-dog nfs-watchdog.sh"
+echo "    bins: sync-job sync-nfs sync-wh ssh-dog nfs-watchdog.sh"
 [ -z "$R" ] && command -v rsync >/dev/null && rsync --version | head -1 || true
 ls -la "$R/usr/bin/sync"

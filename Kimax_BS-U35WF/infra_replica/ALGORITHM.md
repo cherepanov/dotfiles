@@ -50,8 +50,8 @@ Optional `INFRA_ROOT=` prefix (tests only; empty on device). When set: skip apk/
 ```
 require STAGING/files + STAGING/infra_replica.env
 force $INFRA_ROOT/usr/bin/sync → busybox (never leave rsync wrapper named sync)
-install bins: sync-nfs sync-wh ssh-dog nfs-watchdog.sh
-install lib: usr/lib/infra_replica/{env,common,backoff}.sh
+install bins: sync-job sync-nfs sync-wh ssh-dog nfs-watchdog.sh
+install lib: usr/lib/infra_replica/{env,common,jobs,backoff}.sh
 install init.d: ssh-dog nfs-watchdog [nfsd]
 cp env → /etc/infra_replica.env (mode 600)
 optional: /etc/exports from EXPORTS_LINE or files/etc/exports
@@ -68,11 +68,27 @@ enable/start watchdogs/nfsd when ENABLE_*=1
 
 ---
 
-## 1. `sync-nfs` — arch store → USB (on Kimax)
+## 1. Jobs — `sync-job` / `sync-nfs` / `sync-wh`
+
+**Job line:** `id|proto|endpoint|remote|local|opt=val…` in `SYNC_JOBS` (or synthesized from `ARCH_*` / `WH_*`).
+
+| proto | endpoint | transfer |
+|-------|----------|----------|
+| `ssh` | `user@host` | rsync over SSH (`SYNC_TRANSPORT=ssh`) |
+| `nfs` | `host:/export` | rsync from local mount (`mountpoint=`, optional `mount=1`) |
+| other | — | hard fail that job |
+
+**opts:** `split=` `max_files=` `timeout=` `log=` `lock=` `perm_scrub=` `ignore_errors=` `mount=` `mountpoint=` `nfs_opts=` `key=` — unknown keys warn and are ignored (extension point).
+
+- `sync-job [ids…]` — run listed jobs (default: all `SYNC_JOBS`, else legacy arch+wh_*).
+- `sync-nfs` — job id `arch` (cron @18).
+- `sync-wh` — job ids `wh_*` (cron @22); hard failures normalized to exit 1.
+
+## 1b. `sync-nfs` — arch store → USB (on Kimax)
 
 **Install name:** `/usr/bin/sync-nfs` (must never replace busybox `/usr/bin/sync`).
 
-**Env file:** `/etc/infra_replica.env` (`INFRA_ENV`), vars `ARCH_*`, `SSH_KEY`.
+**Env file:** `/etc/infra_replica.env` (`INFRA_ENV`), vars `ARCH_*` / `SYNC_JOBS`, `SSH_KEY`.
 
 ### CLI
 

@@ -1,65 +1,33 @@
 #!/bin/ash
-# infra_replica: arch store → USB (installed as sync-nfs; never overwrite busybox sync)
+# infra_replica: arch store → USB (job id arch; never overwrite busybox sync)
 INFRA_ENV="${INFRA_ENV:-/etc/infra_replica.env}"
 [ -f "$INFRA_ENV" ] && . "$INFRA_ENV"
 
 INFRA_LIB="${INFRA_LIB:-/usr/lib/infra_replica}"
-[ -f "$INFRA_LIB/common.sh" ] || {
-	echo "error: missing $INFRA_LIB/common.sh" >&2
+[ -f "$INFRA_LIB/common.sh" ] && [ -f "$INFRA_LIB/jobs.sh" ] || {
+	echo "error: missing $INFRA_LIB/common.sh or jobs.sh" >&2
 	exit 1
 }
 # shellcheck disable=SC1090
 . "$INFRA_LIB/common.sh"
+# shellcheck disable=SC1090
+. "$INFRA_LIB/jobs.sh"
 
-REMOTE_HOST="${ARCH_REMOTE_HOST:-192.168.2.88}"
-REMOTE_PATH="${ARCH_REMOTE_PATH:-/mnt/arch}"
-REMOTE_USER="${ARCH_REMOTE_USER:-download}"
-SSH_KEY="${SSH_KEY:-/root/.ssh/id_rsa}"
-LOCAL_TARGET="${ARCH_LOCAL_TARGET:-/mnt/sda1/nfs}"
-LOG_FILE="${ARCH_LOG_FILE:-/mnt/sda1/rsync_sync.log}"
-LOCK_FILE="${ARCH_LOCK_FILE:-/var/run/rsync_sync.lock}"
-SSH_TIMEOUT="${ARCH_SSH_TIMEOUT:-30}"
-RSYNC_TIMEOUT="${ARCH_RSYNC_TIMEOUT:-0}"
+# Legacy ARCH_* defaults for excludes / split (job line omits spacey excludes)
 EXCLUDE_PATTERNS="${ARCH_EXCLUDE_PATTERNS:-.DS_Store Thumbs.db *.tmp .rsync-partial node_modules download/}"
-# Auto-split when remote file count exceeds this (ARCH_* wins over common default)
 if [ -n "${ARCH_SYNC_MAX_FILES:-}" ]; then
 	SYNC_MAX_FILES=$ARCH_SYNC_MAX_FILES
 fi
 SYNC_MAX_FILES="${SYNC_MAX_FILES:-20000}"
+SSH_KEY="${SSH_KEY:-/root/.ssh/id_rsa}"
 
 SYNC_NAME=sync-nfs
 SYNC_PS_ERE='sync-nfs|nfs\.sync'
 SYNC_TEE_ERE='tee.*rsync_sync([^_]|$)'
-SYNC_EXCLUDE_FILE="/tmp/rsync_exclude_nfs_$$"
 
 cleanup() {
-	sync_interrupt_cleanup "$SYNC_EXCLUDE_FILE"
+	sync_interrupt_cleanup "${SYNC_EXCLUDE_FILE:-}"
 }
-
-check_prerequisites() {
-	sync_check_ssh_and_target || return 1
-	if ! sync_path_is_safe "$REMOTE_PATH"; then
-		log_message "ERROR: Unsafe remote path ARCH_REMOTE_PATH: $REMOTE_PATH"
-		return 1
-	fi
-	if ! run_with_timeout "$SSH_TIMEOUT" ssh -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
-		"$REMOTE_USER@$REMOTE_HOST" "test -d '$REMOTE_PATH'" >/dev/null 2>&1; then
-		log_message "ERROR: Remote path $REMOTE_PATH is not accessible on $REMOTE_HOST"
-		return 1
-	fi
-	return 0
-}
-
-perform_sync() {
-	log_message "Starting SSH rsync from $REMOTE_USER@$REMOTE_HOST:$REMOTE_PATH to $LOCAL_TARGET (max_files=$SYNC_MAX_FILES)"
-	SYNC_DRY_RUN=0
-	SYNC_RSYNC_EXTRA=
-	sync_remote_tree "$REMOTE_PATH" "$LOCAL_TARGET"
-	_ec=$?
-	rm -f "$SYNC_EXCLUDE_FILE"
-	return $_ec
-}
-
 trap cleanup INT TERM
 
 FORCE_SYNC=false
@@ -73,9 +41,7 @@ while [ $# -gt 0 ]; do
 	--kill-existing) KILL_EXISTING=true; shift ;;
 	--help)
 		echo "Usage: $0 [--force] [--dry-run] [--kill-existing] [--help]"
-		echo "  --force         Force sync even if another appears to be running"
-		echo "  --dry-run       Perform a trial run with no changes made"
-		echo "  --kill-existing Kill any existing sync processes first"
+		echo "  Runs job id 'arch' (SYNC_JOBS or legacy ARCH_*)."
 		echo ""
 		echo "Environment variables (via /etc/infra_replica.env):"
 		echo "  ARCH_REMOTE_HOST  Remote host (default: 192.168.2.88)"
@@ -85,6 +51,7 @@ while [ $# -gt 0 ]; do
 		echo "  ARCH_EXCLUDE_PATTERNS  Space-separated exclude globs"
 		echo "  SYNC_MAX_FILES / ARCH_SYNC_MAX_FILES  Split trees with more files (default: 20000)"
 		echo "  SYNC_SKIP_COMPRESS  / separated suffixes skipped by -z (default: media)"
+		echo "  SYNC_JOBS         Optional job table (id|proto|endpoint|remote|local|opts)"
 		exit 0
 		;;
 	*)
@@ -94,34 +61,6 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-[ "$KILL_EXISTING" = true ] && kill_existing_syncs
-
-if [ "$FORCE_SYNC" = false ] && [ "$KILL_EXISTING" = false ] && check_sync_running; then
-	log_message "Sync already in progress. Use --force to override or --kill-existing to terminate running syncs."
-	exit 1
-fi
-
-if ! check_prerequisites; then
-	log_message "ERROR: Prerequisites check failed"
-	exit 1
-fi
-
-# --force skips the running check; drop any leftover lock so noclobber create works
-[ "$FORCE_SYNC" = true ] && rm -f "$LOCK_FILE"
-create_lock
-
-if [ "$DRY_RUN" = true ]; then
-	log_message "Performing dry run (no actual changes will be made)"
-	SYNC_DRY_RUN=1
-	SYNC_RSYNC_EXTRA=
-	sync_remote_tree "$REMOTE_PATH" "$LOCAL_TARGET"
-	sync_result=$?
-	rm -f "$SYNC_EXCLUDE_FILE"
-else
-	perform_sync
-	sync_result=$?
-fi
-
-remove_lock
-rm -f "$SYNC_EXCLUDE_FILE"
+sync_jobs_run_ids arch
+sync_result=$?
 sync_exit_status "$sync_result"
