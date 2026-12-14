@@ -93,7 +93,7 @@ remove_lock
 exit: 0 if sync_result∈{0,24}; else sync_result
 ```
 
-**Auto-split (`sync_remote_tree` in common.sh):** if remote regular-file count &gt; `SYNC_MAX_FILES` / `ARCH_SYNC_MAX_FILES` (default **20000**), or rsync exits **12/137** with `SYNC_SPLIT_ON_OOM=1`, list immediate child dirs and recurse; then rsync files at this level (`--exclude='*/'`); prune local orphans not on remote. Depth capped by `SYNC_SPLIT_MAX_DEPTH` (default 8).
+**Auto-split (`sync_remote_tree` in common.sh):** if remote regular-file count &gt; `SYNC_MAX_FILES` / `ARCH_SYNC_MAX_FILES` (default **20000**), or rsync exits **12/137** with `SYNC_SPLIT_ON_OOM=1`, list immediate child dirs and recurse; then rsync files at this level (`--exclude='*/'`); prune local orphans not on remote. Depth capped by `SYNC_SPLIT_MAX_DEPTH` (default 8). Remote SSH uses **`ssh -n`** so the dirlist `while read` is not drained.
 
 **Logging:** rsync uses `--stats` only (no `--progress`). Before SSH prereq, `rotate_sync_log` renames `LOG_FILE` to `LOG_FILE.YYYYMMDD_HHMMSS` when mtime ≥ `SYNC_LOG_MAX_AGE_DAYS` (default **2**), and deletes older rotated copies past the same age.
 

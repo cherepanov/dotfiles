@@ -366,8 +366,9 @@ sync_drop_caches() {
 	echo 3 >"$SYNC_DROP_CACHES_PATH" 2>/dev/null || true
 }
 
+# -n: never steal stdin (split loop reads dirlist from a redirected file)
 remote_ssh() {
-	run_with_timeout "${1:-0}" ssh -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
+	run_with_timeout "${1:-0}" ssh -n -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
 		"$REMOTE_USER@$REMOTE_HOST" "$2"
 }
 

@@ -391,6 +391,8 @@ else
 fi
 assert_grep "nfs_split_music_argv" "/mnt/arch/music/" "$FAKE_STATE/rsync_argv.log"
 assert_grep "nfs_split_books_argv" "/mnt/arch/books/" "$FAKE_STATE/rsync_argv.log"
+# ssh -n: split while-read must not lose children (stdin steal)
+assert_grep "nfs_remote_ssh_n" "ssh -n" "$INFRA_LIB_DIR/common.sh"
 
 # --- OOM (exit 12) triggers split retry ---
 setup
