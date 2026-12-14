@@ -509,8 +509,11 @@ child_basename_excluded() {
 
 # Recursive sync with file-count / OOM split.
 # usage: sync_remote_tree REMOTE_ABS LOCAL_ABS [depth [force_split]]
-# Use $1/$2 after recurse — globals would be clobbered by nested calls.
+# All temps are local — nested split must not clobber parent _parent_local / _dirlist.
 sync_remote_tree() {
+	local _s_depth _s_force _do_split _cnt _dirlist _overall _have_dirs
+	local _parent_remote _parent_local _child _base _ec
+
 	_s_depth=${3:-0}
 	_s_force=${4:-0}
 

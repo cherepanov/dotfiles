@@ -417,6 +417,31 @@ fi
 # stdin redirect: split while-read must not lose children (Dropbear has no -n)
 assert_grep "nfs_remote_ssh_stdin_null" "</dev/null" "$INFRA_LIB_DIR/common.sh"
 
+# nested split must not clobber parent local path (sibling after big child)
+setup
+echo 50000 >"$FAKE_STATE/find_count_mnt_arch"
+printf '%s\n' /mnt/arch/music /mnt/arch/books >"$FAKE_STATE/find_dirs_mnt_arch"
+echo 50000 >"$FAKE_STATE/find_count_mnt_arch_music"
+printf '%s\n' /mnt/arch/music/rock >"$FAKE_STATE/find_dirs_mnt_arch_music"
+echo 100 >"$FAKE_STATE/find_count_mnt_arch_music_rock"
+echo 100 >"$FAKE_STATE/find_count_mnt_arch_books"
+printf '%s\n' rock >"$FAKE_STATE/find_basenames_mnt_arch_music"
+printf '%s\n' music books >"$FAKE_STATE/find_basenames_mnt_arch"
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_nested_split_exit" "0" "$ec"
+assert_grep "nfs_nested_split_music" "Splitting /mnt/arch/music" "$TEST_TMP/out.txt"
+assert_grep "nfs_nested_books_dest" "$TEST_TMP/out_nfs/books/" "$FAKE_STATE/rsync_argv.log"
+if grep -q "$TEST_TMP/out_nfs/music/books/" "$FAKE_STATE/rsync_argv.log"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL nfs_nested_books_not_under_music\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS nfs_nested_books_not_under_music\n'
+fi
+
 # --- OOM (exit 12) triggers split retry ---
 setup
 echo 100 >"$FAKE_STATE/find_count"
