@@ -366,10 +366,10 @@ sync_drop_caches() {
 	echo 3 >"$SYNC_DROP_CACHES_PATH" 2>/dev/null || true
 }
 
-# -n: never steal stdin (split loop reads dirlist from a redirected file)
+# </dev/null: Dropbear ignores -n; must not steal stdin from split while-read.
 remote_ssh() {
-	run_with_timeout "${1:-0}" ssh -n -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
-		"$REMOTE_USER@$REMOTE_HOST" "$2"
+	run_with_timeout "${1:-0}" ssh -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
+		"$REMOTE_USER@$REMOTE_HOST" "$2" </dev/null
 }
 
 # Print regular-file count under remote absolute path.
@@ -494,22 +494,21 @@ rsync_oom_exit() {
 }
 
 # Recursive sync with file-count / OOM split.
-# usage: sync_remote_tree REMOTE_ABS LOCAL_ABS [depth]
+# usage: sync_remote_tree REMOTE_ABS LOCAL_ABS [depth [force_split]]
+# Use $1/$2 after recurse — globals would be clobbered by nested calls.
 sync_remote_tree() {
-	_s_remote=$1
-	_s_local=$2
 	_s_depth=${3:-0}
 	_s_force=${4:-0}
 
-	sync_path_is_safe "$_s_remote" || {
-		log_message "ERROR: Unsafe remote path: $_s_remote"
+	sync_path_is_safe "$1" || {
+		log_message "ERROR: Unsafe remote path: $1"
 		return 1
 	}
-	mkdir -p "$_s_local" || return 1
+	mkdir -p "$2" || return 1
 
 	if [ "$_s_depth" -ge "$SYNC_SPLIT_MAX_DEPTH" ]; then
-		log_message "WARNING: max split depth at $_s_remote — single rsync"
-		rsync_tree_once "$_s_remote" "$_s_local"
+		log_message "WARNING: max split depth at $1 — single rsync"
+		rsync_tree_once "$1" "$2"
 		return $?
 	fi
 
@@ -517,38 +516,40 @@ sync_remote_tree() {
 	if [ "$_s_force" = 1 ]; then
 		_do_split=1
 	else
-		_cnt=$(remote_file_count "$_s_remote") || _cnt=$((SYNC_MAX_FILES + 1))
+		_cnt=$(remote_file_count "$1") || _cnt=$((SYNC_MAX_FILES + 1))
 		if [ -n "$_cnt" ] && [ "$_cnt" -gt "$SYNC_MAX_FILES" ]; then
-			log_message "Splitting $_s_remote ($_cnt files > $SYNC_MAX_FILES)"
+			log_message "Splitting $1 ($_cnt files > $SYNC_MAX_FILES)"
 			_do_split=1
 		fi
 	fi
 
 	if [ "$_do_split" = 0 ]; then
-		rsync_tree_once "$_s_remote" "$_s_local"
+		rsync_tree_once "$1" "$2"
 		_ec=$?
 		if rsync_oom_exit "$_ec" && [ "$SYNC_SPLIT_ON_OOM" = 1 ]; then
-			log_message "rsync exit $_ec (OOM?) at $_s_remote — splitting children"
-			sync_remote_tree "$_s_remote" "$_s_local" "$_s_depth" 1
+			log_message "rsync exit $_ec (OOM?) at $1 — splitting children"
+			sync_remote_tree "$1" "$2" "$_s_depth" 1
 			return $?
 		fi
 		return $_ec
 	fi
 
 	_dirlist=$(mktemp)
-	if ! remote_list_dirs "$_s_remote" >"$_dirlist"; then
+	if ! remote_list_dirs "$1" >"$_dirlist"; then
 		rm -f "$_dirlist"
-		log_message "ERROR: cannot list children of $_s_remote"
+		log_message "ERROR: cannot list children of $1"
 		return 1
 	fi
 
 	_overall=0
 	_have_dirs=0
+	_parent_remote=$1
+	_parent_local=$2
 	while IFS= read -r _child || [ -n "$_child" ]; do
 		[ -z "$_child" ] && continue
 		_have_dirs=1
 		_base=${_child##*/}
-		sync_remote_tree "$_child" "$_s_local/$_base" $((_s_depth + 1)) 0
+		sync_remote_tree "$_child" "$_parent_local/$_base" $((_s_depth + 1)) 0
 		_ec=$?
 		if [ "$_ec" -ne 0 ] && [ "$_ec" -ne 24 ]; then
 			_overall=$_ec
@@ -557,18 +558,18 @@ sync_remote_tree() {
 	rm -f "$_dirlist"
 
 	if [ "$_have_dirs" = 0 ] && [ "$_s_force" = 1 ]; then
-		log_message "WARNING: no subdirs to split under $_s_remote — retrying as one unit"
-		rsync_tree_once "$_s_remote" "$_s_local"
+		log_message "WARNING: no subdirs to split under $_parent_remote — retrying as one unit"
+		rsync_tree_once "$_parent_remote" "$_parent_local"
 		return $?
 	fi
 
-	rsync_level_files "$_s_remote" "$_s_local"
+	rsync_level_files "$_parent_remote" "$_parent_local"
 	_ec=$?
 	if [ "$_ec" -ne 0 ] && [ "$_ec" -ne 24 ]; then
 		_overall=$_ec
 	fi
 
-	prune_local_not_on_remote "$_s_remote" "$_s_local" || true
+	prune_local_not_on_remote "$_parent_remote" "$_parent_local" || true
 
 	return $_overall
 }
