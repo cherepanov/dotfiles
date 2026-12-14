@@ -85,8 +85,15 @@ fake_state_init() {
 	echo 0 >"$FAKE_STATE/rsync_exit"
 	echo 2000000 >"$FAKE_STATE/df_avail"
 	echo ok >"$FAKE_STATE/ssh_mode"
+	echo 100 >"$FAKE_STATE/find_count"
+	: >"$FAKE_STATE/find_dirs"
+	: >"$FAKE_STATE/find_basenames"
 	: >"$FAKE_STATE/rsync_stdout"
 	: >"$FAKE_STATE/rsync_argv.log"
+	echo 0 >"$FAKE_STATE/rsync_calls"
+	: >"$FAKE_STATE/drop_caches"
+	export SYNC_DROP_CACHES_PATH="$FAKE_STATE/drop_caches"
+	export SYNC_DROP_CACHES=1
 	_install_fakes
 	export PATH="$TEST_TMP/bin:/usr/bin:/bin"
 }
@@ -223,6 +230,43 @@ if echo "$*" | grep -q "test -d"; then
 	exit 0
 fi
 
+# find … | wc -l  → file count (optional per-path override file)
+if echo "$*" | grep -q "wc -l"; then
+	# extract path between find '…'
+	path=$(echo "$*" | sed -n "s/.*find '\\([^']*\\)'.*/\\1/p")
+	enc=$(echo "$path" | tr '/' '_')
+	if [ -f "${FAKE_STATE}/find_count${enc}" ]; then
+		cat "${FAKE_STATE}/find_count${enc}"
+	else
+		cat "${FAKE_STATE}/find_count" 2>/dev/null || echo 100
+	fi
+	exit 0
+fi
+
+# find … -type d (child dirs)
+if echo "$*" | grep -q "maxdepth 1 -type d"; then
+	path=$(echo "$*" | sed -n "s/.*find '\\([^']*\\)'.*/\\1/p")
+	enc=$(echo "$path" | tr '/' '_')
+	if [ -f "${FAKE_STATE}/find_dirs${enc}" ]; then
+		cat "${FAKE_STATE}/find_dirs${enc}"
+	else
+		cat "${FAKE_STATE}/find_dirs" 2>/dev/null || true
+	fi
+	exit 0
+fi
+
+# find … mindepth/maxdepth basenames
+if echo "$*" | grep -q "maxdepth 1" && echo "$*" | grep -q "sed"; then
+	path=$(echo "$*" | sed -n "s/.*find '\\([^']*\\)'.*/\\1/p")
+	enc=$(echo "$path" | tr '/' '_')
+	if [ -f "${FAKE_STATE}/find_basenames${enc}" ]; then
+		cat "${FAKE_STATE}/find_basenames${enc}"
+	else
+		cat "${FAKE_STATE}/find_basenames" 2>/dev/null || true
+	fi
+	exit 0
+fi
+
 # default ok
 exit 0
 EOF
@@ -258,9 +302,18 @@ EOF
 	cat >"$TEST_TMP/bin/rsync" <<'EOF'
 #!/bin/sh
 # Record argv; honor FAKE_STATE/rsync_exit; optional stdout fixture.
+# rsync_exit_seq: newline list of exits consumed one per call (overrides rsync_exit).
 echo "$*" >>"${FAKE_STATE}/rsync_argv.log"
+calls=$(cat "${FAKE_STATE}/rsync_calls" 2>/dev/null || echo 0)
+calls=$((calls + 1))
+echo "$calls" >"${FAKE_STATE}/rsync_calls"
 if [ -s "${FAKE_STATE}/rsync_stdout" ]; then
 	cat "${FAKE_STATE}/rsync_stdout"
+fi
+if [ -f "${FAKE_STATE}/rsync_exit_seq" ]; then
+	ec=$(sed -n "${calls}p" "${FAKE_STATE}/rsync_exit_seq" 2>/dev/null)
+	[ -n "$ec" ] || ec=$(cat "${FAKE_STATE}/rsync_exit" 2>/dev/null || echo 0)
+	exit "$ec"
 fi
 exit "$(cat "${FAKE_STATE}/rsync_exit" 2>/dev/null || echo 0)"
 EOF

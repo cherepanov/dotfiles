@@ -72,6 +72,19 @@ assert_eq "wh_success" "0" "$ec"
 assert_grep "wh_success_msg" "Sync completed successfully" "$TEST_TMP/out.txt"
 count=$(wc -l <"$FAKE_STATE/rsync_argv.log")
 assert_eq "wh_rsync_three_dirs" "3" "$count"
+if grep -qE -- '--progress' "$FAKE_STATE/rsync_argv.log"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL wh_no_progress\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS wh_no_progress\n'
+fi
+assert_grep "wh_rsync_stats" "--stats" "$FAKE_STATE/rsync_argv.log"
+assert_grep "wh_skip_compress" "--skip-compress=.*mp3" "$FAKE_STATE/rsync_argv.log"
+
+# default / env excludes cover Cursor (fix 5)
+assert_grep "wh_exclude_cursor_default" "Cursor" "$INFRA_BIN/sync-wh"
+assert_grep "wh_exclude_cursor_env_example" "Cursor" "$PKG_DIR/.env.example"
 assert_file "wh_target_home" "$TEST_TMP/out_wh/home"
 assert_file "wh_target_etc" "$TEST_TMP/out_wh/etc"
 assert_file "wh_target_opt" "$TEST_TMP/out_wh/opt"

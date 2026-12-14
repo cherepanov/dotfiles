@@ -87,6 +87,16 @@ assert_grep "nfs_success_msg" "Sync completed successfully" "$TEST_TMP/out.txt"
 assert_not_file "nfs_lock_cleared" "$TEST_TMP/lock_nfs"
 assert_file "nfs_rsync_logged" "$FAKE_STATE/rsync_argv.log"
 assert_grep "nfs_rsync_delete" "delete" "$FAKE_STATE/rsync_argv.log"
+assert_grep "nfs_rsync_stats" "--stats" "$FAKE_STATE/rsync_argv.log"
+if grep -qE -- '--progress' "$FAKE_STATE/rsync_argv.log"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL nfs_no_progress\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS nfs_no_progress\n'
+fi
+assert_grep "nfs_skip_compress" "--skip-compress=.*mp3" "$FAKE_STATE/rsync_argv.log"
+assert_grep "nfs_drop_caches" "^3$" "$FAKE_STATE/drop_caches"
 
 # --- rsync exit codes preserved (vanished=24 still ok; real errors fail) ---
 setup
@@ -337,5 +347,66 @@ assert_eq "nfs_timeout_wrap_exit" "0" "$ec"
 assert_file "nfs_timeout_log" "$FAKE_STATE/timeout_log"
 assert_grep "nfs_timeout_dur" " 7 |^timeout_argv 7" "$FAKE_STATE/timeout_log"
 assert_grep "nfs_timeout_rsync" "rsync" "$FAKE_STATE/timeout_log"
+
+# --- log rotate when LOG_FILE mtime ≥ SYNC_LOG_MAX_AGE_DAYS ---
+setup
+echo ancient >"$TEST_TMP/log_nfs"
+touch -t 202001011200 "$TEST_TMP/log_nfs" 2>/dev/null || touch -d "2020-01-01 12:00:00" "$TEST_TMP/log_nfs"
+echo "SYNC_LOG_MAX_AGE_DAYS=2" >>"$ENVF"
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_rotate_exit" "0" "$ec"
+rotated=$(ls "$TEST_TMP"/log_nfs.* 2>/dev/null | head -1 || true)
+assert_file "nfs_rotate_backup" "$rotated"
+assert_grep "nfs_rotate_old_content" "ancient" "$rotated"
+assert_grep "nfs_rotate_new_log" "Testing SSH|Starting SSH|Sync completed" "$TEST_TMP/log_nfs"
+
+# --- auto-split when file count > SYNC_MAX_FILES ---
+setup
+echo 50000 >"$FAKE_STATE/find_count"
+printf '%s\n' /mnt/arch/music /mnt/arch/books >"$FAKE_STATE/find_dirs"
+# children under threshold (default find_count overridden only for root via high count;
+# child paths use same find_count file unless per-path — set children low via per-path)
+echo 100 >"$FAKE_STATE/find_count_mnt_arch_music"
+echo 100 >"$FAKE_STATE/find_count_mnt_arch_books"
+printf '%s\n' music books >"$FAKE_STATE/find_basenames"
+echo 50000 >"$FAKE_STATE/find_count_mnt_arch"
+# root path from env is /mnt/arch → enc _mnt_arch
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_split_exit" "0" "$ec"
+assert_grep "nfs_split_log" "Splitting /mnt/arch" "$TEST_TMP/out.txt"
+calls=$(cat "$FAKE_STATE/rsync_calls")
+# music + books + level-files >= 3
+if [ "$calls" -ge 3 ]; then
+	PASS=$((PASS + 1))
+	printf '  PASS nfs_split_multi_rsync (%s calls)\n' "$calls"
+else
+	FAIL=$((FAIL + 1))
+	printf '  FAIL nfs_split_multi_rsync (calls=%s want>=3)\n' "$calls"
+fi
+assert_grep "nfs_split_music_argv" "/mnt/arch/music/" "$FAKE_STATE/rsync_argv.log"
+assert_grep "nfs_split_books_argv" "/mnt/arch/books/" "$FAKE_STATE/rsync_argv.log"
+
+# --- OOM (exit 12) triggers split retry ---
+setup
+echo 100 >"$FAKE_STATE/find_count"
+echo 100 >"$FAKE_STATE/find_count_mnt_arch"
+printf '%s\n' /mnt/arch/a /mnt/arch/b >"$FAKE_STATE/find_dirs"
+echo 50 >"$FAKE_STATE/find_count_mnt_arch_a"
+echo 50 >"$FAKE_STATE/find_count_mnt_arch_b"
+printf '%s\n' a b >"$FAKE_STATE/find_basenames"
+printf '%s\n' 12 0 0 0 >"$FAKE_STATE/rsync_exit_seq"
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_oom_split_exit" "0" "$ec"
+assert_grep "nfs_oom_split_log" "OOM|splitting children|exit 12" "$TEST_TMP/out.txt"
+assert_grep "nfs_oom_split_child_a" "/mnt/arch/a/" "$FAKE_STATE/rsync_argv.log"
 
 summary test_sync_nfs

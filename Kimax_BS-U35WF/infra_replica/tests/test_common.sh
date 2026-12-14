@@ -152,6 +152,45 @@ fi
 
 assert_grep "ssh_strict_accept_new" "SSH_STRICT_HOSTKEY=.*accept-new|accept-new" "$INFRA_LIB_DIR/common.sh"
 
+# sync_drop_caches writes 3 to override path
+_dc=$TEST_TMP/drop_caches_unit
+: >"$_dc"
+SYNC_DROP_CACHES=1
+SYNC_DROP_CACHES_PATH=$_dc
+sync_drop_caches
+assert_grep "drop_caches_wrote_3" "^3$" "$_dc"
+SYNC_DROP_CACHES=0
+echo 0 >"$_dc"
+sync_drop_caches
+assert_grep "drop_caches_disabled" "^0$" "$_dc"
+SYNC_DROP_CACHES=1
+
+# skip-compress default includes media; empty disables the flag
+assert_grep "skip_compress_has_mp3" "mp3" <(rsync_skip_compress_arg)
+assert_grep "skip_compress_flag" "^--skip-compress=" <(rsync_skip_compress_arg)
+_old_skip=$SYNC_SKIP_COMPRESS
+SYNC_SKIP_COMPRESS=
+_got=$(rsync_skip_compress_arg || true)
+assert_eq "skip_compress_empty_omits" "" "$_got"
+SYNC_SKIP_COMPRESS=$_old_skip
+
+# rotate_sync_log: rename when mtime older than SYNC_LOG_MAX_AGE_DAYS
+LOG_FILE=$TEST_TMP/rot.log
+echo oldstuff >"$LOG_FILE"
+touch -t 202001011200 "$LOG_FILE" 2>/dev/null || touch -d "2020-01-01 12:00:00" "$LOG_FILE"
+SYNC_LOG_MAX_AGE_DAYS=2
+rotate_sync_log
+assert_not_file "rotate_moved_away" "$LOG_FILE"
+rotated=$(ls "$TEST_TMP"/rot.log.* 2>/dev/null | head -1)
+assert_file "rotate_backup_exists" "$rotated"
+assert_grep "rotate_keeps_content" "oldstuff" "$rotated"
+# fresh log should not rotate
+echo fresh >"$LOG_FILE"
+touch "$LOG_FILE"
+rotate_sync_log
+assert_file "rotate_fresh_kept" "$LOG_FILE"
+assert_grep "rotate_fresh_content" "fresh" "$LOG_FILE"
+
 # create_lock is exclusive (noclobber)
 LOCK_FILE=$TEST_TMP/lock_excl
 rm -f "$LOCK_FILE"

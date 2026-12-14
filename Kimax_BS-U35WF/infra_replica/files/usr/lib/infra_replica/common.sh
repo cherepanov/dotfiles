@@ -122,6 +122,30 @@ ps_not_self_from() {
 	awk -v self="$1" '$1 != self {print}'
 }
 
+# Rotate LOG_FILE when mtime is >= SYNC_LOG_MAX_AGE_DAYS (default 2).
+# Renames to LOG_FILE.YYYYMMDD_HHMMSS; drops prior rotations older than the same age.
+SYNC_LOG_MAX_AGE_DAYS="${SYNC_LOG_MAX_AGE_DAYS:-2}"
+
+rotate_sync_log() {
+	[ -n "${LOG_FILE:-}" ] || return 0
+	[ -f "$LOG_FILE" ] || return 0
+	_age_sec=$((SYNC_LOG_MAX_AGE_DAYS * 86400))
+	_now=$(date +%s)
+	_mt=$(stat -c %Y "$LOG_FILE" 2>/dev/null || echo "$_now")
+	if [ $((_now - _mt)) -ge "$_age_sec" ]; then
+		_bak="${LOG_FILE}.$(date +%Y%m%d_%H%M%S)"
+		mv "$LOG_FILE" "$_bak" 2>/dev/null || return 0
+		# prune older rotated copies
+		for _old in "$LOG_FILE".*; do
+			[ -f "$_old" ] || continue
+			[ "$_old" = "$_bak" ] && continue
+			_omt=$(stat -c %Y "$_old" 2>/dev/null || echo "$_now")
+			[ $((_now - _omt)) -ge "$_age_sec" ] && rm -f "$_old"
+		done
+	fi
+	return 0
+}
+
 log_message() {
 	echo "$(date '+%Y-%m-%d %H:%M:%S'): $1" | tee -a "$LOG_FILE"
 }
@@ -264,6 +288,7 @@ kill_existing_syncs() {
 # Shared SSH key + connectivity + target dir + low-disk warn.
 sync_check_ssh_and_target() {
 	local available_kb
+	rotate_sync_log
 	if [ ! -f "$SSH_KEY" ]; then
 		log_message "ERROR: SSH key not found at $SSH_KEY"
 		return 1
@@ -308,4 +333,241 @@ sync_exit_status() {
 		log_message "Sync failed with exit code: $sync_result"
 		exit "$sync_result"
 	fi
+}
+
+# Auto-split large remote trees so rsync file-lists fit in low RAM (MT7620).
+# SYNC_MAX_FILES (default 20000): split when remote regular-file count exceeds this.
+# SYNC_SPLIT_ON_OOM (default 1): on rsync exit 12/137, split children and retry.
+# SYNC_SPLIT_MAX_DEPTH (default 8): recursion ceiling.
+# SYNC_DRY_RUN=1 → rsync -n (no --delete).
+# Optional SYNC_RSYNC_EXTRA: extra rsync argv (e.g. --ignore-errors).
+SYNC_MAX_FILES="${SYNC_MAX_FILES:-20000}"
+SYNC_SPLIT_ON_OOM="${SYNC_SPLIT_ON_OOM:-1}"
+SYNC_SPLIT_MAX_DEPTH="${SYNC_SPLIT_MAX_DEPTH:-8}"
+
+# -z with --skip-compress=LIST (/ separated). Default = media/archives (skip zlib).
+# Set empty to omit the flag (compress everything). Override via env / infra_replica.env.
+SYNC_SKIP_COMPRESS="${SYNC_SKIP_COMPRESS:-3gp/aac/aif/aiff/ape/asf/avi/bz2/deb/dmg/flac/flv/gif/gz/heic/heif/iso/jar/jpeg/jpg/lz/lz4/lzma/lzo/m2ts/m4a/m4v/mka/mkv/mov/mp3/mp4/mpeg/mpg/mts/oga/ogg/ogv/opus/png/rar/rpm/rz/tbz/tgz/tlz/ts/txz/tzst/vob/war/wav/webm/webp/wma/wmv/xz/z/zip/zst/7z}"
+
+# Prints --skip-compress=... or nothing if SYNC_SKIP_COMPRESS is empty.
+rsync_skip_compress_arg() {
+	[ -n "$SYNC_SKIP_COMPRESS" ] || return 0
+	printf '%s\n' "--skip-compress=$SYNC_SKIP_COMPRESS"
+}
+
+# Reclaim page cache before a chunk (128MiB Kimax). SYNC_DROP_CACHES=0 to disable.
+# SYNC_DROP_CACHES_PATH override for tests (default /proc/sys/vm/drop_caches).
+SYNC_DROP_CACHES="${SYNC_DROP_CACHES:-1}"
+SYNC_DROP_CACHES_PATH="${SYNC_DROP_CACHES_PATH:-/proc/sys/vm/drop_caches}"
+
+sync_drop_caches() {
+	[ "$SYNC_DROP_CACHES" = 1 ] || return 0
+	sync 2>/dev/null || true
+	echo 3 >"$SYNC_DROP_CACHES_PATH" 2>/dev/null || true
+}
+
+remote_ssh() {
+	run_with_timeout "${1:-0}" ssh -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
+		"$REMOTE_USER@$REMOTE_HOST" "$2"
+}
+
+# Print regular-file count under remote absolute path.
+remote_file_count() {
+	_rp=$1
+	sync_path_is_safe "$_rp" || return 1
+	_out=$(remote_ssh "${SYNC_COUNT_TIMEOUT:-0}" "find '$_rp' -type f 2>/dev/null | wc -l") || return 1
+	printf '%s\n' "$_out" | tr -dc '0-9'
+	[ -n "$(printf '%s\n' "$_out" | tr -dc '0-9')" ]
+}
+
+# Print absolute paths of immediate child directories (one per line).
+remote_list_dirs() {
+	_rp=$1
+	sync_path_is_safe "$_rp" || return 1
+	remote_ssh "${SYNC_COUNT_TIMEOUT:-0}" "find '$_rp' -mindepth 1 -maxdepth 1 -type d 2>/dev/null"
+}
+
+# Print basenames of all immediate children (files + dirs).
+remote_list_child_basenames() {
+	_rp=$1
+	sync_path_is_safe "$_rp" || return 1
+	remote_ssh "${SYNC_COUNT_TIMEOUT:-0}" \
+		"find '$_rp' -mindepth 1 -maxdepth 1 2>/dev/null | sed 's|.*/||'"
+}
+
+# One rsync of remote_abs/ → local_abs/. Uses build_exclude_args + SYNC_*.
+rsync_tree_once() {
+	_remote_abs=$1
+	_local_abs=$2
+	sync_drop_caches
+	_exclude_args=$(build_exclude_args)
+	_skip=$(rsync_skip_compress_arg)
+	_rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY"
+	if [ "${SYNC_DRY_RUN:-0}" = 1 ]; then
+		run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
+			--stats \
+			--human-readable \
+			--rsh="$_rsh" \
+			$_exclude_args \
+			$_skip \
+			${SYNC_RSYNC_EXTRA:-} \
+			"$REMOTE_USER@$REMOTE_HOST:$_remote_abs/" "$_local_abs/"
+	else
+		run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
+			--stats \
+			--delete \
+			--human-readable \
+			--partial \
+			--partial-dir=.rsync-partial \
+			--rsh="$_rsh" \
+			$_exclude_args \
+			$_skip \
+			${SYNC_RSYNC_EXTRA:-} \
+			"$REMOTE_USER@$REMOTE_HOST:$_remote_abs/" "$_local_abs/"
+	fi
+	_ec=$?
+	rm -f "$RUN_LOGGED_OUT"
+	return $_ec
+}
+
+# Files at this level only (no recurse into subdirs). No --delete of excluded dirs.
+rsync_level_files() {
+	_remote_abs=$1
+	_local_abs=$2
+	sync_drop_caches
+	_exclude_args=$(build_exclude_args)
+	_skip=$(rsync_skip_compress_arg)
+	_rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY"
+	if [ "${SYNC_DRY_RUN:-0}" = 1 ]; then
+		run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
+			--stats \
+			--human-readable \
+			--exclude='*/' \
+			--rsh="$_rsh" \
+			$_exclude_args \
+			$_skip \
+			${SYNC_RSYNC_EXTRA:-} \
+			"$REMOTE_USER@$REMOTE_HOST:$_remote_abs/" "$_local_abs/"
+	else
+		run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
+			--stats \
+			--human-readable \
+			--partial \
+			--partial-dir=.rsync-partial \
+			--exclude='*/' \
+			--rsh="$_rsh" \
+			$_exclude_args \
+			$_skip \
+			${SYNC_RSYNC_EXTRA:-} \
+			"$REMOTE_USER@$REMOTE_HOST:$_remote_abs/" "$_local_abs/"
+	fi
+	_ec=$?
+	rm -f "$RUN_LOGGED_OUT"
+	return $_ec
+}
+
+# Drop local children whose basename is not on the remote (split-mode --delete).
+prune_local_not_on_remote() {
+	_remote_abs=$1
+	_local_abs=$2
+	[ "${SYNC_DRY_RUN:-0}" = 1 ] && return 0
+	_names=$(mktemp)
+	remote_list_child_basenames "$_remote_abs" >"$_names" || {
+		rm -f "$_names"
+		return 1
+	}
+	for _ent in "$_local_abs"/* "$_local_abs"/.[!.]* "$_local_abs"/..?*; do
+		[ -e "$_ent" ] || continue
+		_base=${_ent##*/}
+		[ "$_base" = "*" ] && continue
+		grep -Fxq "$_base" "$_names" 2>/dev/null && continue
+		log_message "Pruning local orphan: $_ent"
+		rm -rf "$_ent"
+	done
+	rm -f "$_names"
+	return 0
+}
+
+rsync_oom_exit() {
+	[ "$1" -eq 12 ] || [ "$1" -eq 137 ]
+}
+
+# Recursive sync with file-count / OOM split.
+# usage: sync_remote_tree REMOTE_ABS LOCAL_ABS [depth]
+sync_remote_tree() {
+	_s_remote=$1
+	_s_local=$2
+	_s_depth=${3:-0}
+	_s_force=${4:-0}
+
+	sync_path_is_safe "$_s_remote" || {
+		log_message "ERROR: Unsafe remote path: $_s_remote"
+		return 1
+	}
+	mkdir -p "$_s_local" || return 1
+
+	if [ "$_s_depth" -ge "$SYNC_SPLIT_MAX_DEPTH" ]; then
+		log_message "WARNING: max split depth at $_s_remote — single rsync"
+		rsync_tree_once "$_s_remote" "$_s_local"
+		return $?
+	fi
+
+	_do_split=0
+	if [ "$_s_force" = 1 ]; then
+		_do_split=1
+	else
+		_cnt=$(remote_file_count "$_s_remote") || _cnt=$((SYNC_MAX_FILES + 1))
+		if [ -n "$_cnt" ] && [ "$_cnt" -gt "$SYNC_MAX_FILES" ]; then
+			log_message "Splitting $_s_remote ($_cnt files > $SYNC_MAX_FILES)"
+			_do_split=1
+		fi
+	fi
+
+	if [ "$_do_split" = 0 ]; then
+		rsync_tree_once "$_s_remote" "$_s_local"
+		_ec=$?
+		if rsync_oom_exit "$_ec" && [ "$SYNC_SPLIT_ON_OOM" = 1 ]; then
+			log_message "rsync exit $_ec (OOM?) at $_s_remote — splitting children"
+			sync_remote_tree "$_s_remote" "$_s_local" "$_s_depth" 1
+			return $?
+		fi
+		return $_ec
+	fi
+
+	_dirlist=$(mktemp)
+	if ! remote_list_dirs "$_s_remote" >"$_dirlist"; then
+		rm -f "$_dirlist"
+		log_message "ERROR: cannot list children of $_s_remote"
+		return 1
+	fi
+
+	_overall=0
+	_have_dirs=0
+	while IFS= read -r _child || [ -n "$_child" ]; do
+		[ -z "$_child" ] && continue
+		_have_dirs=1
+		_base=${_child##*/}
+		sync_remote_tree "$_child" "$_s_local/$_base" $((_s_depth + 1)) 0
+		_ec=$?
+		if [ "$_ec" -ne 0 ] && [ "$_ec" -ne 24 ]; then
+			_overall=$_ec
+		fi
+	done <"$_dirlist"
+	rm -f "$_dirlist"
+
+	if [ "$_have_dirs" = 0 ] && [ "$_s_force" = 1 ]; then
+		log_message "WARNING: no subdirs to split under $_s_remote — retrying as one unit"
+		rsync_tree_once "$_s_remote" "$_s_local"
+		return $?
+	fi
+
+	rsync_level_files "$_s_remote" "$_s_local"
+	_ec=$?
+	if [ "$_ec" -ne 0 ] && [ "$_ec" -ne 24 ]; then
+		_overall=$_ec
+	fi
+
+	prune_local_not_on_remote "$_s_remote" "$_s_local" || true
+
+	return $_overall
 }

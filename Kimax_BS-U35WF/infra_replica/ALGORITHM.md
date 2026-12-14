@@ -87,11 +87,19 @@ if --kill-existing: kill_existing_syncs (rsync@$HOST, tee*rsync_sync, sync-nfs|n
 if !force && !kill-existing && check_sync_running: exit 1
 check_prerequisites or exit 1
 create_lock (echo $$)
-if dry-run: run_with_timeout RSYNC_TIMEOUT rsync -avzn … (no top-level `local`)
-else: perform_sync (run_with_timeout RSYNC_TIMEOUT rsync -avz --delete --partial-dir=.rsync-partial …)
+if dry-run: sync_remote_tree (SYNC_DRY_RUN=1)
+else: perform_sync → sync_remote_tree (file-count / OOM auto-split)
 remove_lock
 exit: 0 if sync_result∈{0,24}; else sync_result
 ```
+
+**Auto-split (`sync_remote_tree` in common.sh):** if remote regular-file count &gt; `SYNC_MAX_FILES` / `ARCH_SYNC_MAX_FILES` (default **20000**), or rsync exits **12/137** with `SYNC_SPLIT_ON_OOM=1`, list immediate child dirs and recurse; then rsync files at this level (`--exclude='*/'`); prune local orphans not on remote. Depth capped by `SYNC_SPLIT_MAX_DEPTH` (default 8).
+
+**Logging:** rsync uses `--stats` only (no `--progress`). Before SSH prereq, `rotate_sync_log` renames `LOG_FILE` to `LOG_FILE.YYYYMMDD_HHMMSS` when mtime ≥ `SYNC_LOG_MAX_AGE_DAYS` (default **2**), and deletes older rotated copies past the same age.
+
+**Compression:** keep `-z` with `--skip-compress=$SYNC_SKIP_COMPRESS` (`/`-separated). Default list is media/archives (mp3/mp4/jpg/mkv/zip/…); text still compresses. Empty `SYNC_SKIP_COMPRESS` omits the flag.
+
+**Caches:** before each rsync chunk (`rsync_tree_once` / `rsync_level_files` / each `sync-wh` dir), `sync_drop_caches` runs `sync` + `echo 3 > /proc/sys/vm/drop_caches` when `SYNC_DROP_CACHES=1` (default).
 
 **Exit status:** rsync writes to a temp file first; `$?` is captured **before** `tee -a LOG` so tee cannot swallow 23/etc. Exit 24 (vanished) still treated as success.
 
@@ -135,6 +143,7 @@ Same CLI/lock/kill/force skeleton as `sync-nfs`. Differences:
 | dry-run | single `-avzn` | per-dir `-avzn` |
 | kill-existing | `sync-nfs\|nfs.sync` only | `sync-wh` only |
 | prereq dirs | one remote path; `sync_path_is_safe` | every `BACKUP_DIRS` entry safe + `test -d` |
+| excludes | `ARCH_EXCLUDE_PATTERNS` | `WH_EXCLUDE_PATTERNS` incl. Cursor/Code/browser caches + Trash |
 | running-sync ps | `sync-nfs\|nfs.sync` | `sync-wh` |
 
 ---
@@ -159,7 +168,7 @@ Sourced by sync-nfs, sync-wh, ssh-dog, nfs-watchdog (`INFRA_LIB` override for te
 |--------|------|
 | `run_with_timeout` | timeout(1) or bg+kill fallback; **0 = run with no limit** |
 | `list_child_pids` | `/proc/*/status` PPid walk |
-| `log_message` / `create_lock` / `remove_lock` | sync logging + lock |
+| `log_message` / `rotate_sync_log` / `create_lock` / `remove_lock` | sync logging + age-based rotate + lock |
 | `build_exclude_args` | `--exclude-from=` file from `EXCLUDE_PATTERNS` |
 | `run_logged` | timeout+cmd → temp → tee; status before tee |
 | `filter_our_rsync_ps` | rsync rows with `$REMOTE_USER@$REMOTE_HOST` + `$LOCAL_TARGET` |
@@ -167,6 +176,7 @@ Sourced by sync-nfs, sync-wh, ssh-dog, nfs-watchdog (`INFRA_LIB` override for te
 | `sync_check_ssh_and_target` | key + SSH probe + mkdir + low-disk warn |
 | `sync_path_is_safe` / `sync_wh_denied_local_path` | reject quotes/`..`; safe perm-denied cleanup |
 | `mountpoint_is_mounted` | exact mountpoint match |
+| `sync_remote_tree` / `remote_file_count` | auto-split large trees (max files / OOM) |
 | `sync_interrupt_cleanup` / `sync_exit_status` | trap + final exit mapping |
 
 `backoff.sh` remains separate (`in_backoff`).
@@ -176,7 +186,7 @@ Sourced by sync-nfs, sync-wh, ssh-dog, nfs-watchdog (`INFRA_LIB` override for te
 | Suite | Covers |
 |-------|--------|
 | `tests/test_install.sh` | pack staging, env strip, tgz, common+backoff lib; install-remote fake root |
-| `tests/test_sync_nfs.sh` | CLI, prereq, lock, force, kill scope (incl. unrelated rsync), unsafe path, excludes, timeout, exit codes, dry-run |
+| `tests/test_sync_nfs.sh` | CLI, prereq, lock, force, kill scope, unsafe path, excludes, timeout, exit codes, dry-run, auto-split / OOM split |
 | `tests/test_sync_wh.sh` | multi-dir, permission cleanup + `..` escape, unsafe dirs, exit codes, dry-run |
 | `tests/test_common.sh` | common.sh load, excludes, timeout, exit 24, mount exact, path safe, rsync filter |
 | `tests/test_backoff.sh` | `in_backoff` window / cold-start |

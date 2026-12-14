@@ -20,7 +20,7 @@ LOCK_FILE="${WH_LOCK_FILE:-/var/run/rsync_sync_wh.lock}"
 SSH_TIMEOUT="${WH_SSH_TIMEOUT:-30}"
 RSYNC_TIMEOUT="${WH_RSYNC_TIMEOUT:-0}"
 BACKUP_DIRS="${WH_BACKUP_DIRS:-/home /etc /opt}"
-EXCLUDE_PATTERNS="${WH_EXCLUDE_PATTERNS:-.DS_Store Thumbs.db *.tmp *.part .rsync-partial node_modules/ download/ .cache/}"
+EXCLUDE_PATTERNS="${WH_EXCLUDE_PATTERNS:-.DS_Store Thumbs.db *.tmp *.part .rsync-partial node_modules/ download/ .cache/ .GPUCache/ .dotnet/ .config/google-chrome/ .config/google-chrome-beta/ .config/Cursor/ .cursor/ .config/Code/ .mozilla/ .thunderbird/ .local/share/Trash/ .cargo/ .rustup/ .npm/ .docker/ .ShaderCache/ .CachedData/ .Cache_Data/}"
 
 SYNC_NAME=sync-wh
 SYNC_PS_ERE='sync-wh'
@@ -66,8 +66,9 @@ perform_sync() {
 			continue
 		fi
 
+		sync_drop_caches
+		_skip=$(rsync_skip_compress_arg)
 		run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
-			--progress \
 			--stats \
 			--human-readable \
 			--partial \
@@ -76,6 +77,7 @@ perform_sync() {
 			--ignore-errors \
 			--rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
 			$_exclude_args \
+			$_skip \
 			"$REMOTE_USER@$REMOTE_HOST:$backup_dir/" "$_target_dir/"
 		_rsync_exit_code=$?
 
@@ -133,6 +135,7 @@ while [ $# -gt 0 ]; do
 		echo "  WH_BACKUP_DIRS   Space-separated directories (default: /home /etc /opt)"
 		echo "  WH_RSYNC_TIMEOUT Seconds per dir (default: 0 = no limit)"
 		echo "  WH_EXCLUDE_PATTERNS  Space-separated exclude globs"
+		echo "  SYNC_SKIP_COMPRESS   / separated suffixes skipped by -z (default: media)"
 		exit 0
 		;;
 	*)
@@ -167,11 +170,13 @@ if [ "$DRY_RUN" = true ]; then
 		dir_name=$(basename "$backup_dir")
 		target_dir="$LOCAL_TARGET/$dir_name"
 		log_message "Dry-run backup of $backup_dir to $target_dir"
+		_skip=$(rsync_skip_compress_arg)
 		run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
 			--stats \
 			--ignore-errors \
 			--rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
 			$exclude_args \
+			$_skip \
 			"$REMOTE_USER@$REMOTE_HOST:$backup_dir/" "$target_dir/"
 		rsync_exit_code=$?
 		rm -f "$RUN_LOGGED_OUT"
