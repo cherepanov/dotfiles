@@ -19,7 +19,8 @@ INFRA_LIB="${INFRA_LIB:-/usr/lib/infra_replica}"
 
 REMOTE_HOST="${SSH_DOG_REMOTE_HOST:-192.168.2.88}"
 REMOTE_USER="${SSH_DOG_REMOTE_USER:-download}"
-SSH_PASSWORD="${SSH_DOG_SSH_PASSWORD:-download}"
+# No baked-in default — set SSH_DOG_SSH_PASSWORD in /etc/infra_replica.env
+SSH_PASSWORD="${SSH_DOG_SSH_PASSWORD:-}"
 CHECK_INTERVAL="${SSH_DOG_CHECK_INTERVAL:-30}"
 PING_TIMEOUT="${SSH_DOG_PING_TIMEOUT:-5}"
 SSH_TIMEOUT="${SSH_DOG_SSH_TIMEOUT:-10}"
@@ -117,7 +118,7 @@ check_ssh_connectivity() {
     # Prefer sshpass -e so the password is not visible on the process list
     ssh_output=$(
            SSHPASS="$SSH_PASSWORD" run_with_timeout "$SSH_TIMEOUT" sshpass -e ssh -y \
-           -o StrictHostKeyChecking=no \
+           -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
            "$REMOTE_USER@$REMOTE_HOST" \
            "echo 'SSH connection successful'" 2>&1
     )
@@ -151,18 +152,23 @@ check_ssh_connectivity() {
 # Main monitoring function
 monitor_connection() {
     log "info" "Starting SSH watchdog for $REMOTE_USER@$REMOTE_HOST"
-    
+
     # Check if sshpass is available
     if ! command -v sshpass >/dev/null 2>&1; then
         log "error" "sshpass command not found. Please install sshpass package."
         exit 1
     fi
-    
+    if [ -z "$SSH_PASSWORD" ]; then
+        log "error" "SSH_DOG_SSH_PASSWORD is unset or empty (set in /etc/infra_replica.env)"
+        exit 1
+    fi
+
+    _wd_iters=0
     while true; do
         local current_time=$(date +%s)
         local should_attempt_connection=true
-        
-        # Backoff after consecutive failures (clock = LAST_FAILURE, not LAST_SUCCESS)
+
+        # Backoff after consecutive SSH failures (clock = LAST_FAILURE, not LAST_SUCCESS)
         if in_backoff "$CONSECUTIVE_FAILURES" "$LAST_FAILURE" "$current_time" "$MAX_RETRIES" "$BACKOFF_TIME"; then
             remaining=$((BACKOFF_TIME - (current_time - LAST_FAILURE)))
             log "info" "In backoff period, waiting ${remaining}s before retry"
@@ -171,65 +177,49 @@ monitor_connection() {
             log "info" "Backoff period expired, resuming connection attempts"
             CONSECUTIVE_FAILURES=0
         fi
-        
+
         if [ "$should_attempt_connection" = true ]; then
-            # Check network connectivity
+            # Network/port down: wait only (do not count toward backoff — same as nfs-watchdog)
             if ! check_network; then
                 log "warn" "Network not available, waiting for network recovery..."
                 CONNECTION_STATE="network_down"
+            elif ! check_ssh_service; then
+                log "warn" "SSH service not available, waiting for service recovery..."
+                CONNECTION_STATE="service_down"
+            elif ! check_ssh_connectivity; then
+                log "warn" "SSH connection failed, attempting to reconnect..."
                 CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
                 LAST_FAILURE=$current_time
-            else
-                # Check SSH service availability
-                if ! check_ssh_service; then
-                    log "warn" "SSH service not available, waiting for service recovery..."
-                    CONNECTION_STATE="service_down"
-                    CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
-                    LAST_FAILURE=$current_time
-                else
-                    # Check SSH connectivity
-                    if ! check_ssh_connectivity; then
-                        log "warn" "SSH connection failed, attempting to reconnect..."
-                        CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
-                        LAST_FAILURE=$current_time
-                        CONNECTION_STATE="connection_failed"
-                        log "warn" "Connection attempt failed (${CONSECUTIVE_FAILURES}/${MAX_RETRIES})"
-                        
-                        # Log additional diagnostic information
-                        if [ $CONSECUTIVE_FAILURES -eq 1 ]; then
-                            log "info" "First connection failure - starting diagnostic checks"
-                            # Check if sshpass is still available
-                            if ! command -v sshpass >/dev/null 2>&1; then
-                                log "error" "sshpass command no longer available!"
-                            fi
-                            # Check if password variable is set
-                            if [ -z "$SSH_PASSWORD" ]; then
-                                log "error" "SSH_PASSWORD variable is empty!"
-                            fi
-                            # Log system information for troubleshooting
-                            log_system_info
-                        elif [ $CONSECUTIVE_FAILURES -eq $MAX_RETRIES ]; then
-                            log "error" "Maximum retry attempts reached - logging system state"
-                            log_system_info
-                        fi
-                    else
-                        # Everything is healthy
-                        if [ "$CONNECTION_STATE" != "connected" ]; then
-                            log "info" "SSH connection is healthy and accessible"
-                            if [ $CONSECUTIVE_FAILURES -gt 0 ]; then
-                                log "info" "Connection recovered after $CONSECUTIVE_FAILURES failed attempts"
-                            fi
-                            CONNECTION_STATE="connected"
-                            CONSECUTIVE_FAILURES=0
-                            LAST_SUCCESS=$current_time
-                        fi
+                CONNECTION_STATE="connection_failed"
+                log "warn" "Connection attempt failed (${CONSECUTIVE_FAILURES}/${MAX_RETRIES})"
+
+                if [ $CONSECUTIVE_FAILURES -eq 1 ]; then
+                    log "info" "First connection failure - starting diagnostic checks"
+                    if ! command -v sshpass >/dev/null 2>&1; then
+                        log "error" "sshpass command no longer available!"
                     fi
+                    log_system_info
+                elif [ $CONSECUTIVE_FAILURES -eq $MAX_RETRIES ]; then
+                    log "error" "Maximum retry attempts reached - logging system state"
+                    log_system_info
+                fi
+            else
+                # Everything is healthy
+                if [ "$CONNECTION_STATE" != "connected" ]; then
+                    log "info" "SSH connection is healthy and accessible"
+                    if [ $CONSECUTIVE_FAILURES -gt 0 ]; then
+                        log "info" "Connection recovered after $CONSECUTIVE_FAILURES failed attempts"
+                    fi
+                    CONNECTION_STATE="connected"
+                    CONSECUTIVE_FAILURES=0
+                    LAST_SUCCESS=$current_time
                 fi
             fi
         fi
-        
-        # Test hook: one iteration then exit
+
+        _wd_iters=$((_wd_iters + 1))
         [ "${INFRA_WATCHDOG_ONCE:-0}" = 1 ] && exit 0
+        [ -n "${INFRA_WATCHDOG_MAX_ITERS:-}" ] && [ "$_wd_iters" -ge "$INFRA_WATCHDOG_MAX_ITERS" ] && exit 0
 
         # Wait before next check
         sleep "$CHECK_INTERVAL"

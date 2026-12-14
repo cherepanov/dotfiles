@@ -77,6 +77,81 @@ else
 	printf '  PASS tee_ere_spares_wh_log\n'
 fi
 
+# mountpoint_is_mounted: exact field-2 match (not /mnt/nfs2 for /mnt/nfs)
+mounts=$TEST_TMP/mounts.txt
+printf '%s\n' \
+	'192.168.2.88:/mnt/arch /mnt/nfs2 nfs4 ro 0 0' \
+	'tmpfs /tmp tmpfs rw 0 0' >"$mounts"
+INFRA_MOUNTS_FILE=$mounts
+set +e
+mountpoint_is_mounted /mnt/nfs
+ec_nfs=$?
+mountpoint_is_mounted /mnt/nfs2
+ec_nfs2=$?
+set -e
+assert_eq "mount_exact_spares_nfs2" "1" "$ec_nfs"
+assert_eq "mount_exact_hits_nfs2" "0" "$ec_nfs2"
+printf '%s\n' '192.168.2.88:/mnt/arch /mnt/nfs nfs4 ro 0 0' >>"$mounts"
+set +e
+mountpoint_is_mounted /mnt/nfs
+ec_nfs=$?
+set -e
+assert_eq "mount_exact_hits_nfs" "0" "$ec_nfs"
+unset INFRA_MOUNTS_FILE
+
+# sync_path_is_safe / sync_wh_denied_local_path
+set +e
+sync_path_is_safe "/home/ac"
+ec=$?
+set -e
+assert_eq "path_safe_ok" "0" "$ec"
+set +e
+sync_path_is_safe "/home/ac's"
+ec=$?
+set -e
+assert_eq "path_safe_rejects_quote" "1" "$ec"
+set +e
+sync_path_is_safe "/home/../etc"
+ec=$?
+set -e
+assert_eq "path_safe_rejects_dotdot" "1" "$ec"
+
+td=$TEST_TMP/out_wh/home
+mkdir -p "$td/secret" "$TEST_TMP/victim"
+echo x >"$td/secret/badfile"
+echo keep >"$TEST_TMP/victim/keep"
+set +e
+got=$(sync_wh_denied_local_path "$td" /home /home/secret/badfile)
+ec=$?
+set -e
+assert_eq "denied_local_ok_ec" "0" "$ec"
+assert_eq "denied_local_ok_path" "$td/secret/badfile" "$got"
+set +e
+got=$(sync_wh_denied_local_path "$td" /home /home/../../victim/keep)
+ec=$?
+set -e
+assert_eq "denied_local_blocks_escape_ec" "1" "$ec"
+assert_file "denied_local_victim_intact" "$TEST_TMP/victim/keep"
+
+# filter_our_rsync_ps: user@host + LOCAL_TARGET
+REMOTE_USER=download
+REMOTE_HOST=192.168.2.88
+LOCAL_TARGET=$TEST_TMP/out_nfs
+ours="10 root rsync -a download@192.168.2.88:/mnt/arch/ $TEST_TMP/out_nfs/"
+other_user="11 root rsync -a other@192.168.2.88:/mnt/arch/ $TEST_TMP/out_nfs/"
+other_dest="12 root rsync -a download@192.168.2.88:/mnt/arch/ /tmp/elsewhere/"
+filtered=$(printf '%s\n' "$ours" "$other_user" "$other_dest" | filter_our_rsync_ps)
+assert_grep "rsync_filter_keeps_ours" "^10 " <(echo "$filtered")
+if echo "$filtered" | grep -qE '^11 |^12 '; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL rsync_filter_spares_unrelated\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS rsync_filter_spares_unrelated\n'
+fi
+
+assert_grep "ssh_strict_accept_new" "SSH_STRICT_HOSTKEY=.*accept-new|accept-new" "$INFRA_LIB_DIR/common.sh"
+
 # create_lock is exclusive (noclobber)
 LOCK_FILE=$TEST_TMP/lock_excl
 rm -f "$LOCK_FILE"

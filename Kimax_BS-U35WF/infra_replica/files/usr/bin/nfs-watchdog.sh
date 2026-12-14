@@ -72,18 +72,18 @@ check_nfs_server() {
 
 # Check if mount point is properly mounted and accessible
 check_mount_health() {
-    # Check if mount point is in mount table
-    if ! mount | grep -q "$MOUNT_POINT"; then
+    # Exact mountpoint match (field 2); substring grep false-positives /mnt/nfs2
+    if ! mountpoint_is_mounted "$MOUNT_POINT"; then
         log "debug" "Mount point not in mount table"
         return 1
     fi
-    
+
     # Check if mount point is accessible (this will detect stale mounts)
     if ! run_with_timeout 5 ls "$MOUNT_POINT" >/dev/null 2>&1; then
         log "warn" "Mount point $MOUNT_POINT appears stale or inaccessible"
         return 1
     fi
-    
+
     return 0
 }
 
@@ -109,10 +109,10 @@ load_modules() {
 
 # Unmount the NFS share (with various methods)
 unmount_nfs() {
-    if ! mount | grep -q "$MOUNT_POINT"; then
+    if ! mountpoint_is_mounted "$MOUNT_POINT"; then
         return 0  # Already unmounted
     fi
-    
+
     log "info" "Unmounting $MOUNT_POINT"
     
     # Try normal unmount first
@@ -155,7 +155,7 @@ mount_nfs() {
     fi
     
     # Check if already mounted
-    if mount | grep -q "$MOUNT_POINT"; then
+    if mountpoint_is_mounted "$MOUNT_POINT"; then
         if check_mount_health; then
             log "debug" "NFS already mounted and healthy"
             return 0
@@ -198,10 +198,11 @@ mount_nfs() {
 # Main monitoring function
 monitor_mount() {
     log "info" "Starting NFS watchdog for $NFS_SERVER:$NFS_PATH"
-    
+
     # Load required modules
     load_modules
-    
+
+    _wd_iters=0
     while true; do
         local current_time=$(date +%s)
         local should_attempt_mount=true
@@ -251,7 +252,9 @@ monitor_mount() {
             fi
         fi
         
+        _wd_iters=$((_wd_iters + 1))
         [ "${INFRA_WATCHDOG_ONCE:-0}" = 1 ] && exit 0
+        [ -n "${INFRA_WATCHDOG_MAX_ITERS:-}" ] && [ "$_wd_iters" -ge "$INFRA_WATCHDOG_MAX_ITERS" ] && exit 0
 
         # Wait before next check
         sleep "$CHECK_INTERVAL"

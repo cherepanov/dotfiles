@@ -33,7 +33,11 @@ cleanup() {
 
 check_prerequisites() {
 	sync_check_ssh_and_target || return 1
-	if ! run_with_timeout "$SSH_TIMEOUT" ssh -i "$SSH_KEY" -y -o StrictHostKeyChecking=no \
+	if ! sync_path_is_safe "$REMOTE_PATH"; then
+		log_message "ERROR: Unsafe remote path ARCH_REMOTE_PATH: $REMOTE_PATH"
+		return 1
+	fi
+	if ! run_with_timeout "$SSH_TIMEOUT" ssh -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
 		"$REMOTE_USER@$REMOTE_HOST" "test -d '$REMOTE_PATH'" >/dev/null 2>&1; then
 		log_message "ERROR: Remote path $REMOTE_PATH is not accessible on $REMOTE_HOST"
 		return 1
@@ -51,7 +55,7 @@ perform_sync() {
 		--human-readable \
 		--partial \
 		--partial-dir=.rsync-partial \
-		--rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=no" \
+		--rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
 		$_exclude_args \
 		"$REMOTE_USER@$REMOTE_HOST:$REMOTE_PATH/" "$LOCAL_TARGET/"
 	_ec=$?
@@ -112,7 +116,7 @@ if [ "$DRY_RUN" = true ]; then
 	exclude_args=$(build_exclude_args)
 	run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
 		--stats \
-		--rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=no" \
+		--rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
 		$exclude_args \
 		"$REMOTE_USER@$REMOTE_HOST:$REMOTE_PATH/" "$LOCAL_TARGET/"
 	sync_result=$?

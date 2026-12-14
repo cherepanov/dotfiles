@@ -15,7 +15,7 @@ com.mi.globalbrowser             # Mi Browser
 com.miui.player                  # Mi Music
 com.miui.videoplayer             # Mi Video
 ru.tele2.mytele2
-ru.rostel                        # Rostelecom
+# NOTE: do NOT remove ru.rostel — that package IS «Госуслуги» (Минцифры), not Rostelecom
 com.xiaomi.glgm                  # Game Center
 com.mi.appfinder
 com.miui.yellowpage

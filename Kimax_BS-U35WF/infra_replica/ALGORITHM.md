@@ -101,11 +101,15 @@ exit: 0 if sync_result∈{0,24}; else sync_result
 
 1. Lock file + `/proc/$pid` + (`comm` == `SYNC_NAME` OR cmdline has `SYNC_NAME` OR nonempty `$NFS_SOURCE`) → running; else stale lock removed (bare busybox `sync` does **not** count)
 2. Else if lock PID dead: drop lock (any age)
-3. Else `ps` finds `rsync.*$REMOTE_HOST` (PID field ≠ `$$`) → rewrite lock to that PID, running
+3. Else `ps` finds rsync with **both** `$REMOTE_USER@$REMOTE_HOST` and `$LOCAL_TARGET` (PID field ≠ `$$`) → rewrite lock to that PID, running
 4. Else `ps` finds `SYNC_PS_ERE` with PID field ≠ `$$` → running
 5. Else not running
 
+`kill_existing_syncs` uses the same rsync filter (spares unrelated rsync on the same host).
+
 `create_lock` uses noclobber (`set -C`); `--force` removes the lock file first. Bins refuse to start if `$INFRA_LIB/common.sh` (watchdogs also need `backoff.sh`) is missing.
+
+SSH host keys: `-y` (Dropbear) + `StrictHostKeyChecking=$SSH_STRICT_HOSTKEY` (default `accept-new`).
 
 ### Cleanup
 
@@ -125,12 +129,12 @@ Same CLI/lock/kill/force skeleton as `sync-nfs`. Differences:
 |--|----------|---------|
 | Env prefix | `ARCH_*` + path | `WH_*`, `WH_BACKUP_DIRS` |
 | Remote unit | one `$REMOTE_PATH` | each dir in `BACKUP_DIRS` → `$LOCAL_TARGET/$(basename)` |
-| rsync extras | — | `--ignore-errors`; post-pass delete local files from `Permission denied` lines |
+| rsync extras | — | `--ignore-errors`; post-pass delete local files from `Permission denied` lines via `sync_wh_denied_local_path` (rejects `..` / off-target) |
 | exit code | rsync status before tee | same (per-dir; nonzero → overall fail except 23/24) |
 | `*_RSYNC_TIMEOUT` | per transfer; **0 = no limit** (default) | same; 300s was killing multi-GB `/home` |
 | dry-run | single `-avzn` | per-dir `-avzn` |
 | kill-existing | `sync-nfs\|nfs.sync` only | `sync-wh` only |
-| prereq dirs | one remote path | every `BACKUP_DIRS` entry must `test -d` |
+| prereq dirs | one remote path; `sync_path_is_safe` | every `BACKUP_DIRS` entry safe + `test -d` |
 | running-sync ps | `sync-nfs\|nfs.sync` | `sync-wh` |
 
 ---
@@ -139,9 +143,11 @@ Same CLI/lock/kill/force skeleton as `sync-nfs`. Differences:
 
 `files/usr/lib/infra_replica/backoff.sh` → `in_backoff FAILURES LAST_FAILURE NOW MAX BACKOFF` (0 = skip attempt).
 
-Both `ssh-dog` and `nfs-watchdog.sh` stamp `LAST_FAILURE` on failure and call `in_backoff` (never clock backoff from `LAST_SUCCESS=0`).
+Both stamp `LAST_FAILURE` only on the real probe failure (NFS mount fail / SSH auth fail) and call `in_backoff` (never clock backoff from `LAST_SUCCESS=0`). Network or port-down waits without incrementing failures.
 
-`ssh-dog` auth: `SSHPASS=… sshpass -e` (password not on argv).
+`nfs-watchdog.sh` uses `mountpoint_is_mounted` (exact `/proc/mounts` field 2; `INFRA_MOUNTS_FILE` override for tests) — never substring `mount | grep`.
+
+`ssh-dog` auth: `SSHPASS=… sshpass -e` (password not on argv). `SSH_DOG_SSH_PASSWORD` required (no bin default). Test hooks: `INFRA_WATCHDOG_ONCE=1`, `INFRA_WATCHDOG_MAX_ITERS=N`.
 
 ---
 
@@ -156,8 +162,11 @@ Sourced by sync-nfs, sync-wh, ssh-dog, nfs-watchdog (`INFRA_LIB` override for te
 | `log_message` / `create_lock` / `remove_lock` | sync logging + lock |
 | `build_exclude_args` | `--exclude-from=` file from `EXCLUDE_PATTERNS` |
 | `run_logged` | timeout+cmd → temp → tee; status before tee |
+| `filter_our_rsync_ps` | rsync rows with `$REMOTE_USER@$REMOTE_HOST` + `$LOCAL_TARGET` |
 | `check_sync_running` / `kill_existing_syncs` | parameterized via `SYNC_NAME` / `SYNC_PS_ERE` / `SYNC_TEE_ERE` |
 | `sync_check_ssh_and_target` | key + SSH probe + mkdir + low-disk warn |
+| `sync_path_is_safe` / `sync_wh_denied_local_path` | reject quotes/`..`; safe perm-denied cleanup |
+| `mountpoint_is_mounted` | exact mountpoint match |
 | `sync_interrupt_cleanup` / `sync_exit_status` | trap + final exit mapping |
 
 `backoff.sh` remains separate (`in_backoff`).
@@ -167,12 +176,12 @@ Sourced by sync-nfs, sync-wh, ssh-dog, nfs-watchdog (`INFRA_LIB` override for te
 | Suite | Covers |
 |-------|--------|
 | `tests/test_install.sh` | pack staging, env strip, tgz, common+backoff lib; install-remote fake root |
-| `tests/test_sync_nfs.sh` | CLI, prereq, lock, force, kill scope, excludes, timeout wrap, exit codes, dry-run |
-| `tests/test_sync_wh.sh` | multi-dir, permission cleanup, exit codes, dry-run |
-| `tests/test_common.sh` | common.sh load, excludes, timeout, exit 24 |
+| `tests/test_sync_nfs.sh` | CLI, prereq, lock, force, kill scope (incl. unrelated rsync), unsafe path, excludes, timeout, exit codes, dry-run |
+| `tests/test_sync_wh.sh` | multi-dir, permission cleanup + `..` escape, unsafe dirs, exit codes, dry-run |
+| `tests/test_common.sh` | common.sh load, excludes, timeout, exit 24, mount exact, path safe, rsync filter |
 | `tests/test_backoff.sh` | `in_backoff` window / cold-start |
 | `tests/test_list_child_pids.sh` | `list_child_pids` from common.sh |
-| `tests/test_ssh_dog.sh` | sshpass -e, LAST_FAILURE wiring |
+| `tests/test_ssh_dog.sh` | sshpass -e, empty pw, ping≠backoff, nfs mount exact, LAST_FAILURE wiring |
 | `tests/run.sh` | runs this package |
 
 Fakes: `tests/lib.sh` — stub `ssh`/`rsync`/`ps`/`df`/`sleep`/`timeout`; exports `INFRA_LIB` for on-device scripts.

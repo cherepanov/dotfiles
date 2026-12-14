@@ -121,6 +121,31 @@ assert_eq "wh_perm_cleanup_exit" "0" "$ec"
 assert_not_file "wh_perm_file_removed" "$TEST_TMP/out_wh/home/secret/badfile"
 assert_grep "wh_perm_log" "Removing problematic file|Permission denied" "$TEST_TMP/out.txt"
 
+# --- permission-denied path with .. must not escape LOCAL_TARGET ---
+setup
+mkdir -p "$TEST_TMP/out_wh/home" "$TEST_TMP/victim"
+echo keep >"$TEST_TMP/victim/keep"
+printf '%s\n' 'rsync: send_files failed to open "/home/../../victim/keep": Permission denied (13)' \
+	>"$FAKE_STATE/rsync_stdout"
+fake_set rsync_exit 0
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_perm_escape_exit" "0" "$ec"
+assert_file "wh_perm_escape_victim_intact" "$TEST_TMP/victim/keep"
+assert_grep "wh_perm_escape_skip" "Skipping unsafe|Permission denied" "$TEST_TMP/out.txt"
+
+# --- unsafe WH_BACKUP_DIRS rejected ---
+setup
+sed -i "s|^WH_BACKUP_DIRS=.*|WH_BACKUP_DIRS=\"/home/ac's\"|" "$ENVF"
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_unsafe_dirs_exit" "1" "$ec"
+assert_grep "wh_unsafe_dirs_msg" "Unsafe backup path" "$TEST_TMP/out.txt"
+
 # --- lock blocks / force / kill-existing ---
 setup
 start_sync_comm_blocker sync-wh
@@ -147,12 +172,13 @@ wait "$blocker" 2>/dev/null || true
 assert_eq "wh_force_ok" "0" "$ec"
 
 setup
-fake_ps_line "777 root rsync -a backup@192.168.2.73:/home/"
+fake_ps_line "777 root rsync -a backup@192.168.2.73:/home/ $TEST_TMP/out_wh/"
 set +e
 run_sync_wh "$ENVF" --kill-existing >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
 assert_eq "wh_kill_ok" "0" "$ec"
+assert_grep "wh_kill_rsync_pid" "Killing rsync process PID: 777" "$TEST_TMP/out.txt"
 
 # --- dry-run works (no top-level local) ---
 setup

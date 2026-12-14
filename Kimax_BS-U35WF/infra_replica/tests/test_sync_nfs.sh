@@ -178,10 +178,9 @@ ec=$?
 set -e
 assert_eq "nfs_young_dead_lock_proceeds" "0" "$ec"
 
-# --- ps shows rsync for host → blocked ---
+# --- ps shows our rsync (user@host + LOCAL_TARGET) → blocked ---
 setup
-fake_ps_line "4242 root rsync -avz backup@192.168.2.88:/mnt/arch/"
-# note: REMOTE_HOST is 192.168.2.88
+fake_ps_line "4242 root rsync -avz download@192.168.2.88:/mnt/arch/ $TEST_TMP/out_nfs/"
 set +e
 run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
@@ -189,9 +188,28 @@ set -e
 assert_eq "nfs_ps_rsync_blocks" "1" "$ec"
 assert_grep "nfs_ps_rsync_msg" "already in progress|Found running rsync" "$TEST_TMP/out.txt"
 
+# --- same host, different user/dest must NOT block ---
+setup
+fake_ps_line "4243 root rsync -avz other@192.168.2.88:/mnt/arch/ /tmp/elsewhere/"
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_ps_rsync_unrelated_ok" "0" "$ec"
+
+# --- unsafe ARCH_REMOTE_PATH rejected (`..` component) ---
+setup
+sed -i 's|^ARCH_REMOTE_PATH=.*|ARCH_REMOTE_PATH=/mnt/../etc|' "$ENVF"
+set +e
+run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_unsafe_path_exit" "1" "$ec"
+assert_grep "nfs_unsafe_path_msg" "Unsafe remote path" "$TEST_TMP/out.txt"
+
 # --- --kill-existing clears and runs ---
 setup
-fake_ps_line "4242 root rsync -avz download@192.168.2.88:/mnt/arch/"
+fake_ps_line "4242 root rsync -avz download@192.168.2.88:/mnt/arch/ $TEST_TMP/out_nfs/"
 echo 4242 >"$TEST_TMP/lock_nfs"
 set +e
 run_sync_nfs "$ENVF" --kill-existing >"$TEST_TMP/out.txt" 2>&1
@@ -199,6 +217,23 @@ ec=$?
 set -e
 assert_eq "nfs_kill_existing_ok" "0" "$ec"
 assert_grep "nfs_kill_msg" "Killing existing" "$TEST_TMP/out.txt"
+assert_grep "nfs_kill_rsync_pid" "Killing rsync process PID: 4242" "$TEST_TMP/out.txt"
+
+# --- --kill-existing spares unrelated rsync on same host ---
+setup
+fake_ps_line "4244 root rsync -avz other@192.168.2.88:/mnt/other/ /tmp/elsewhere/"
+set +e
+run_sync_nfs "$ENVF" --kill-existing >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "nfs_kill_spares_other_rsync_exit" "0" "$ec"
+if grep -q "Killing rsync process PID: 4244" "$TEST_TMP/out.txt"; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL nfs_kill_spares_other_rsync\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS nfs_kill_spares_other_rsync\n'
+fi
 
 # --- dry-run works (no top-level local) ---
 setup

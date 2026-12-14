@@ -38,6 +38,63 @@ run_with_timeout() {
 	fi
 }
 
+# OpenSSH host-key policy for on-device sync/ssh (Dropbear still gets -y).
+SSH_STRICT_HOSTKEY="${SSH_STRICT_HOSTKEY:-accept-new}"
+
+# Return 0 if mp is an exact mountpoint (field 2). Override file via INFRA_MOUNTS_FILE.
+mountpoint_is_mounted() {
+	_mp=$1
+	_mf=${INFRA_MOUNTS_FILE:-/proc/mounts}
+	[ -n "$_mp" ] && [ -r "$_mf" ] || return 1
+	awk -v mp="$_mp" '$2 == mp { found=1; exit } END { exit !found }' "$_mf"
+}
+
+# Reject shell-meta and `..` path components (config / remote path trust boundary).
+sync_path_is_safe() {
+	case "$1" in
+	*\'* | *\"*) return 1 ;;
+	esac
+	case "/$1/" in
+	*/../*) return 1 ;;
+	esac
+	return 0
+}
+
+# Map remote Permission-denied path → local path under TARGET_DIR only.
+# usage: sync_wh_denied_local_path TARGET_DIR BACKUP_DIR REMOTE_PATH
+# prints safe path on stdout; return 1 if unsafe / outside target.
+sync_wh_denied_local_path() {
+	_td=$1
+	_bd=$2
+	_rp=$3
+	[ -n "$_td" ] && [ -n "$_bd" ] && [ -n "$_rp" ] || return 1
+	sync_path_is_safe "$_rp" || return 1
+	case "$_rp" in
+	"$_bd"/*) _rel=${_rp#"$_bd"/} ;;
+	"$_bd") _rel= ;;
+	*) return 1 ;;
+	esac
+	case "$_rel" in
+	/*) return 1 ;;
+	esac
+	sync_path_is_safe "$_rel" || return 1
+	_td=${_td%/}
+	[ -n "$_rel" ] && _local="$_td/$_rel" || _local="$_td"
+	case "$_local" in
+	"$_td" | "$_td"/*) printf '%s\n' "$_local"; return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# stdin: ps lines → stdout: rsync rows for this job (user@host + LOCAL_TARGET dest).
+filter_our_rsync_ps() {
+	if [ -z "$REMOTE_USER" ] || [ -z "$REMOTE_HOST" ] || [ -z "$LOCAL_TARGET" ]; then
+		cat >/dev/null
+		return 0
+	fi
+	grep rsync | grep -F "$REMOTE_USER@$REMOTE_HOST" | grep -F "$LOCAL_TARGET"
+}
+
 # Direct children via /proc (BusyBox `ps w` has no PPID column)
 list_child_pids() {
 	local parent=$1 d pid ppid
@@ -146,7 +203,7 @@ check_sync_running() {
 		fi
 	fi
 
-	running_rsync=$(ps | grep -v grep | grep -v "{${SYNC_NAME}}" | grep "rsync.*$REMOTE_HOST" | ps_not_self)
+	running_rsync=$(ps | grep -v grep | grep -v "{${SYNC_NAME}}" | filter_our_rsync_ps | ps_not_self)
 	if [ -n "$running_rsync" ]; then
 		log_message "Found running rsync process: $running_rsync"
 		rsync_pid=$(echo "$running_rsync" | awk '{print $1}' | head -1)
@@ -172,7 +229,7 @@ kill_existing_syncs() {
 	local rsync_pids tee_pids sync_pids pid
 	log_message "Killing existing sync processes..."
 
-	rsync_pids=$(ps | grep -v grep | grep "rsync.*$REMOTE_HOST" | ps_not_self | awk '{print $1}')
+	rsync_pids=$(ps | grep -v grep | filter_our_rsync_ps | ps_not_self | awk '{print $1}')
 	for pid in $rsync_pids; do
 		if [ -n "$pid" ]; then
 			log_message "Killing rsync process PID: $pid"
@@ -212,7 +269,7 @@ sync_check_ssh_and_target() {
 		return 1
 	fi
 	log_message "Testing SSH connectivity to $REMOTE_USER@$REMOTE_HOST"
-	if ! run_with_timeout "$SSH_TIMEOUT" ssh -i "$SSH_KEY" -y -o StrictHostKeyChecking=no \
+	if ! run_with_timeout "$SSH_TIMEOUT" ssh -i "$SSH_KEY" -y -o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
 		"$REMOTE_USER@$REMOTE_HOST" "echo 'SSH connection successful'" >/dev/null 2>&1; then
 		log_message "ERROR: Cannot connect to $REMOTE_USER@$REMOTE_HOST via SSH"
 		return 1
