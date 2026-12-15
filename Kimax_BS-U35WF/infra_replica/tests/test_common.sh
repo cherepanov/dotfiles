@@ -203,7 +203,7 @@ set -e
 assert_eq "create_lock_exclusive" "1" "$ec"
 
 # lock_pid_is_ours: SYNC_NAME only (not bare "sync")
-SYNC_NAME=sync-nfs
+SYNC_NAME=sync-job
 start_sync_comm_blocker sync
 bare=$BLOCKER_PID
 set +e
@@ -214,7 +214,7 @@ kill "$bare" 2>/dev/null || true
 wait "$bare" 2>/dev/null || true
 assert_eq "lock_bare_sync_not_ours" "1" "$ec_bare"
 
-start_sync_comm_blocker sync-nfs
+start_sync_comm_blocker sync-job
 ours=$BLOCKER_PID
 set +e
 lock_pid_is_ours "$ours"
@@ -228,17 +228,17 @@ assert_eq "lock_sync_nfs_is_ours" "0" "$ec_ours"
 python3 -c 'import time; time.sleep(120)' &
 wrapper=$!
 # Fake cmdline via /proc is hard; unit-test argv matcher helper instead
-# Simulate NUL-separated cmdline of: ash\0-c\0.../usr/bin/sync-nfs...
+# Simulate NUL-separated cmdline of: ash\0-c\0.../usr/bin/sync-job...
 fake_cmd=$TEST_TMP/fake_cmdline
-printf 'ash\0-c\0set +e; /usr/bin/sync-nfs --dry-run\0' >"$fake_cmd"
+printf 'ash\0-c\0set +e; /usr/bin/sync-job --dry-run\0' >"$fake_cmd"
 set +e
-cmdline_has_exact_argv "$fake_cmd" "/usr/bin/sync-nfs"
+cmdline_has_exact_argv "$fake_cmd" "/usr/bin/sync-job"
 ec_wrap=$?
 set -e
 assert_eq "ash_c_payload_not_exact_argv" "1" "$ec_wrap"
-printf '/usr/bin/sync-nfs\0--dry-run\0' >"$fake_cmd"
+printf '/usr/bin/sync-job\0--dry-run\0' >"$fake_cmd"
 set +e
-cmdline_has_exact_argv "$fake_cmd" "/usr/bin/sync-nfs"
+cmdline_has_exact_argv "$fake_cmd" "/usr/bin/sync-job"
 ec_real=$?
 set -e
 assert_eq "real_sync_nfs_exact_argv" "0" "$ec_real"

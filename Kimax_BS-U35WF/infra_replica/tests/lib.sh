@@ -144,6 +144,10 @@ done
 target=$1
 shift
 [ "$(cat "${FAKE_STATE}/ssh_fail" 2>/dev/null)" = 1 ] && exit 1
+# sync_transport_dead probe (jobs/common) uses remote "echo ok"
+if [ "$*" = "echo ok" ] && [ "$(cat "${FAKE_STATE}/ssh_echo_ok_fail" 2>/dev/null)" = 1 ]; then
+	exit 1
+fi
 
 mode=$(cat "${FAKE_STATE}/ssh_mode" 2>/dev/null || echo ok)
 
@@ -340,7 +344,7 @@ fake_ps_line() {
 # Must NOT be called inside $() — bash waits for bg jobs started in command substitution.
 # Sets BLOCKER_PID; also writes $TEST_TMP/blocker.pid.
 start_sync_comm_blocker() {
-	_comm=${1:-sync-nfs}
+	_comm=${1:-sync-job}
 	# PR_SET_NAME needs a writable buffer; CDLL("libc.so.6") is reliable on Linux
 	# TASK_COMM_LEN is 16 bytes including NUL — keep names short
 	python3 -c "import ctypes,time; b=ctypes.create_string_buffer(b'''$_comm'''); ctypes.CDLL('libc.so.6').prctl(15,b,0,0,0); time.sleep(120)" &
@@ -365,16 +369,8 @@ write_sync_nfs_env() {
 	_env=$1
 	_key=$(make_ssh_key)
 	cat >"$_env" <<EOF
-ARCH_REMOTE_HOST=192.168.2.88
-ARCH_REMOTE_PATH=/mnt/arch
-ARCH_REMOTE_USER=download
 SSH_KEY=$_key
-ARCH_LOCAL_TARGET=$TEST_TMP/out_nfs
-ARCH_LOG_FILE=$TEST_TMP/log_nfs
-ARCH_LOCK_FILE=$TEST_TMP/lock_nfs
-ARCH_SSH_TIMEOUT=2
-ARCH_RSYNC_TIMEOUT=5
-ARCH_EXCLUDE_PATTERNS=".DS_Store *.tmp"
+SYNC_JOBS="arch|ssh|download@192.168.2.88|/mnt/arch|$TEST_TMP/out_nfs|split=1 max_files=20000 excludes=.DS_Store,*.tmp log=$TEST_TMP/log_nfs lock=$TEST_TMP/lock_nfs ssh_timeout=2 timeout=5"
 EOF
 }
 
@@ -382,40 +378,37 @@ write_sync_wh_env() {
 	_env=$1
 	_key=$(make_ssh_key)
 	cat >"$_env" <<EOF
-WH_REMOTE_HOST=192.168.2.73
-WH_REMOTE_USER=backup
 SSH_KEY=$_key
-WH_LOCAL_TARGET=$TEST_TMP/out_wh
-WH_LOG_FILE=$TEST_TMP/log_wh
-WH_LOCK_FILE=$TEST_TMP/lock_wh
-WH_SSH_TIMEOUT=2
-WH_RSYNC_TIMEOUT=5
-WH_BACKUP_DIRS="/home /etc /opt"
-WH_EXCLUDE_PATTERNS=".DS_Store *.tmp"
+SYNC_JOBS="
+wh_home|ssh|backup@192.168.2.73|/home|$TEST_TMP/out_wh/home|split=0 perm_scrub=1 ignore_errors=1 match_local=$TEST_TMP/out_wh excludes=.DS_Store,*.tmp log=$TEST_TMP/log_wh lock=$TEST_TMP/lock_wh ssh_timeout=2 timeout=5
+wh_etc|ssh|backup@192.168.2.73|/etc|$TEST_TMP/out_wh/etc|split=0 perm_scrub=1 ignore_errors=1 match_local=$TEST_TMP/out_wh excludes=.DS_Store,*.tmp log=$TEST_TMP/log_wh lock=$TEST_TMP/lock_wh ssh_timeout=2 timeout=5
+wh_opt|ssh|backup@192.168.2.73|/opt|$TEST_TMP/out_wh/opt|split=0 perm_scrub=1 ignore_errors=1 match_local=$TEST_TMP/out_wh excludes=.DS_Store,*.tmp log=$TEST_TMP/log_wh lock=$TEST_TMP/lock_wh ssh_timeout=2 timeout=5
+"
 EOF
 }
 
 INFRA_LIB_DIR="$PKG_DIR/files/usr/lib/infra_replica"
 
-run_sync_nfs() {
+run_sync_job() {
 	export INFRA_ENV="$1"
 	export INFRA_LIB="$INFRA_LIB_DIR"
 	shift
-	# OpenWrt ash ≈ dash
 	if command -v dash >/dev/null 2>&1; then
-		dash "$INFRA_BIN/sync-nfs" "$@"
+		dash "$INFRA_BIN/sync-job" "$@"
 	else
-		sh "$INFRA_BIN/sync-nfs" "$@"
+		sh "$INFRA_BIN/sync-job" "$@"
 	fi
 }
 
-run_sync_wh() {
-	export INFRA_ENV="$1"
-	export INFRA_LIB="$INFRA_LIB_DIR"
+run_sync_nfs() {
+	# arch job via sync-job (characterization suite name kept)
+	_env=$1
 	shift
-	if command -v dash >/dev/null 2>&1; then
-		dash "$INFRA_BIN/sync-wh" "$@"
-	else
-		sh "$INFRA_BIN/sync-wh" "$@"
-	fi
+	run_sync_job "$_env" arch "$@"
+}
+
+run_sync_wh() {
+	_env=$1
+	shift
+	run_sync_job "$_env" wh_home wh_etc wh_opt "$@"
 }

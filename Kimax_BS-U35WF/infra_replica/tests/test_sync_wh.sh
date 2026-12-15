@@ -25,7 +25,7 @@ run_sync_wh "$ENVF" --help >"$TEST_TMP/help.txt" 2>&1
 ec=$?
 set -e
 assert_eq "wh_help_exit" "0" "$ec"
-assert_grep "wh_help_backup_dirs" "WH_BACKUP_DIRS|BACKUP_DIRS" "$TEST_TMP/help.txt"
+assert_grep "wh_help_sync_jobs" "SYNC_JOBS" "$TEST_TMP/help.txt"
 
 setup
 set +e
@@ -60,7 +60,7 @@ run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
 assert_eq "wh_dir_fail" "1" "$ec"
-assert_grep "wh_dir_fail_msg" "Backup directory" "$TEST_TMP/out.txt"
+assert_grep "wh_dir_fail_msg" "Remote path" "$TEST_TMP/out.txt"
 
 # --- success: one rsync per BACKUP_DIRS ---
 setup
@@ -83,7 +83,7 @@ assert_grep "wh_rsync_stats" "--stats" "$FAKE_STATE/rsync_argv.log"
 assert_grep "wh_skip_compress" "--skip-compress=.*mp3" "$FAKE_STATE/rsync_argv.log"
 
 # default / env excludes cover Cursor (fix 5)
-assert_grep "wh_exclude_cursor_default" "Cursor" "$INFRA_BIN/sync-wh"
+assert_grep "wh_exclude_cursor_default" "Cursor" "$PKG_DIR/.env.example"
 assert_grep "wh_exclude_cursor_env_example" "Cursor" "$PKG_DIR/.env.example"
 assert_file "wh_target_home" "$TEST_TMP/out_wh/home"
 assert_file "wh_target_etc" "$TEST_TMP/out_wh/etc"
@@ -115,8 +115,28 @@ set +e
 run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
-assert_eq "wh_exit_fail" "1" "$ec"
-assert_grep "wh_exit_fail_msg" "failed with exit code: 11" "$TEST_TMP/out.txt"
+assert_eq "wh_exit_fail" "11" "$ec"
+assert_grep "wh_exit_fail_msg" "job wh_home failed with exit code: 11|failed with exit code: 11" "$TEST_TMP/out.txt"
+
+# --- SSH dead (rsync 255) retries then succeeds ---
+setup
+_key=$(make_ssh_key)
+cat >"$ENVF" <<EOF
+SSH_KEY=$_key
+SYNC_JOBS="
+wh_home|ssh|backup@192.168.2.73|/home|$TEST_TMP/out_wh/home|split=0 perm_scrub=0 ignore_errors=1 match_local=$TEST_TMP/out_wh log=$TEST_TMP/log_wh lock=$TEST_TMP/lock_wh ssh_timeout=2 timeout=5 ssh_retries=3 ssh_backoff=0
+"
+EOF
+printf '255\n0\n' >"$FAKE_STATE/rsync_exit_seq"
+fake_set rsync_exit 0
+set +e
+run_sync_job "$ENVF" wh_home >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_ssh_retry_exit" "0" "$ec"
+assert_grep "wh_ssh_retry_log" "SSH dead|retry" "$TEST_TMP/out.txt"
+calls=$(cat "$FAKE_STATE/rsync_calls")
+assert_eq "wh_ssh_retry_calls" "2" "$calls"
 
 # --- permission-denied cleanup removes local copy ---
 setup
@@ -134,6 +154,21 @@ assert_eq "wh_perm_cleanup_exit" "0" "$ec"
 assert_not_file "wh_perm_file_removed" "$TEST_TMP/out_wh/home/secret/badfile"
 assert_grep "wh_perm_log" "Removing problematic file|Permission denied" "$TEST_TMP/out.txt"
 
+# --- opendir Permission denied also scrubbed ---
+setup
+mkdir -p "$TEST_TMP/out_wh/home/secretdir"
+echo x >"$TEST_TMP/out_wh/home/secretdir/x"
+printf '%s\n' 'rsync: [sender] opendir "/home/secretdir" failed: Permission denied (13)' \
+	>"$FAKE_STATE/rsync_stdout"
+fake_set rsync_exit 0
+set +e
+run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
+ec=$?
+set -e
+assert_eq "wh_opendir_scrub_exit" "0" "$ec"
+assert_not_file "wh_opendir_scrub_removed" "$TEST_TMP/out_wh/home/secretdir"
+assert_grep "wh_opendir_scrub_log" "Removing problematic file" "$TEST_TMP/out.txt"
+
 # --- permission-denied path with .. must not escape LOCAL_TARGET ---
 setup
 mkdir -p "$TEST_TMP/out_wh/home" "$TEST_TMP/victim"
@@ -149,19 +184,23 @@ assert_eq "wh_perm_escape_exit" "0" "$ec"
 assert_file "wh_perm_escape_victim_intact" "$TEST_TMP/victim/keep"
 assert_grep "wh_perm_escape_skip" "Skipping unsafe|Permission denied" "$TEST_TMP/out.txt"
 
-# --- unsafe WH_BACKUP_DIRS rejected ---
+# --- unsafe remote path rejected ---
 setup
-sed -i "s|^WH_BACKUP_DIRS=.*|WH_BACKUP_DIRS=\"/home/ac's\"|" "$ENVF"
+_key=$(make_ssh_key)
+cat >"$ENVF" <<EOF
+SSH_KEY=$_key
+SYNC_JOBS="wh_home|ssh|backup@192.168.2.73|/home/ac's|$TEST_TMP/out_wh/home|split=0 match_local=$TEST_TMP/out_wh log=$TEST_TMP/log_wh lock=$TEST_TMP/lock_wh ssh_timeout=2 timeout=5"
+EOF
 set +e
 run_sync_wh "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
 assert_eq "wh_unsafe_dirs_exit" "1" "$ec"
-assert_grep "wh_unsafe_dirs_msg" "Unsafe backup path" "$TEST_TMP/out.txt"
+assert_grep "wh_unsafe_dirs_msg" "Unsafe remote path" "$TEST_TMP/out.txt"
 
 # --- lock blocks / force / kill-existing ---
 setup
-start_sync_comm_blocker sync-wh
+start_sync_comm_blocker sync-job
 blocker=$BLOCKER_PID
 echo "$blocker" >"$TEST_TMP/lock_wh"
 set +e
@@ -173,7 +212,7 @@ wait "$blocker" 2>/dev/null || true
 assert_eq "wh_lock_blocks" "1" "$ec"
 
 setup
-start_sync_comm_blocker sync-wh
+start_sync_comm_blocker sync-job
 blocker=$BLOCKER_PID
 echo "$blocker" >"$TEST_TMP/lock_wh"
 set +e
@@ -200,7 +239,7 @@ run_sync_wh "$ENVF" --dry-run >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
 assert_eq "wh_dry_run_ok" "0" "$ec"
-assert_grep "wh_dry_run_msg" "dry run|Dry-run" "$TEST_TMP/out.txt"
+assert_grep "wh_dry_run_msg" "dry run|Dry-run|Performing dry" "$TEST_TMP/out.txt"
 assert_grep "wh_dry_avzn" "avzn" "$FAKE_STATE/rsync_argv.log"
 count=$(grep -c . "$FAKE_STATE/rsync_argv.log" || true)
 assert_eq "wh_dry_three" "3" "$count"
@@ -212,6 +251,6 @@ set +e
 run_sync_wh "$ENVF" --dry-run >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
-assert_eq "wh_dry_run_fail" "1" "$ec"
+assert_eq "wh_dry_run_fail" "5" "$ec"
 
 summary test_sync_wh

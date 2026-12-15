@@ -25,7 +25,7 @@ ec=$?
 set -e
 assert_eq "nfs_help_exit" "0" "$ec"
 assert_grep "nfs_help_usage" "Usage:" "$TEST_TMP/help.txt"
-assert_grep "nfs_help_arch_host" "ARCH_REMOTE_HOST" "$TEST_TMP/help.txt"
+assert_grep "nfs_help_arch_host" "SYNC_JOBS" "$TEST_TMP/help.txt"
 
 setup
 set +e
@@ -121,7 +121,7 @@ assert_grep "nfs_exit_23_msg" "failed with exit code: 23" "$TEST_TMP/out.txt"
 setup
 mkdir -p "$TEST_TMP/empty_lib"
 set +e
-INFRA_ENV=$ENVF INFRA_LIB=$TEST_TMP/empty_lib dash "$INFRA_BIN/sync-nfs" >"$TEST_TMP/out.txt" 2>&1
+INFRA_ENV=$ENVF INFRA_LIB=$TEST_TMP/empty_lib dash "$INFRA_BIN/sync-job" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
 assert_eq "nfs_missing_lib_exit" "1" "$ec"
@@ -129,7 +129,7 @@ assert_grep "nfs_missing_lib_msg" "missing .*common\.sh|common\.sh" "$TEST_TMP/o
 
 # --- lock: live PID with comm sync-nfs blocks ---
 setup
-start_sync_comm_blocker sync-nfs
+start_sync_comm_blocker sync-job
 blocker=$BLOCKER_PID
 echo "$blocker" >"$TEST_TMP/lock_nfs"
 set +e
@@ -156,7 +156,7 @@ assert_eq "nfs_lock_bare_sync_ok" "0" "$ec"
 
 # --- lock: --force overrides live lock ---
 setup
-start_sync_comm_blocker sync-nfs
+start_sync_comm_blocker sync-job
 blocker=$BLOCKER_PID
 echo "$blocker" >"$TEST_TMP/lock_nfs"
 set +e
@@ -176,7 +176,7 @@ run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
 set -e
 assert_eq "nfs_stale_old_lock_ok" "0" "$ec"
-assert_grep "nfs_stale_old_msg" "too old|Stale lock|Starting SSH rsync" "$TEST_TMP/out.txt"
+assert_grep "nfs_stale_old_msg" "too old|Stale lock|Starting ssh job" "$TEST_TMP/out.txt"
 
 # --- lock: dead PID + young lock: age check does not remove; may still proceed via ps ---
 setup
@@ -207,9 +207,12 @@ ec=$?
 set -e
 assert_eq "nfs_ps_rsync_unrelated_ok" "0" "$ec"
 
-# --- unsafe ARCH_REMOTE_PATH rejected (`..` component) ---
+# --- unsafe remote path rejected (`..` component) ---
 setup
-sed -i 's|^ARCH_REMOTE_PATH=.*|ARCH_REMOTE_PATH=/mnt/../etc|' "$ENVF"
+cat >"$ENVF" <<EOF
+SSH_KEY=$(make_ssh_key)
+SYNC_JOBS="arch|ssh|download@192.168.2.88|/mnt/../etc|$TEST_TMP/out_nfs|split=0 log=$TEST_TMP/log_nfs lock=$TEST_TMP/lock_nfs ssh_timeout=2 timeout=5"
+EOF
 set +e
 run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
@@ -297,10 +300,10 @@ assert_eq "nfs_unrelated_lock_pid_ok" "0" "$ec"
 
 # --- --kill-existing kills real sync-nfs comm; spares sync-wh / bare sync ps lines ---
 setup
-start_sync_comm_blocker sync-nfs
+start_sync_comm_blocker sync-job
 own=$BLOCKER_PID
-fake_ps_line "$own root /usr/bin/sync-nfs"
-fake_ps_line "9001 root /usr/bin/sync-wh --force"
+fake_ps_line "$own root /usr/bin/sync-job"
+fake_ps_line "9001 root /usr/bin/sync-job --force"
 fake_ps_line "9002 root sync"
 set +e
 run_sync_nfs "$ENVF" --kill-existing >"$TEST_TMP/out.txt" 2>&1
@@ -338,7 +341,8 @@ shift
 exec "$@"
 EOF
 chmod +x "$TEST_TMP/bin/timeout"
-sed -i 's|^ARCH_RSYNC_TIMEOUT=.*|ARCH_RSYNC_TIMEOUT=7|' "$ENVF"
+# bump timeout= in SYNC_JOBS opts
+sed -i 's/timeout=5/timeout=7/' "$ENVF"
 set +e
 run_sync_nfs "$ENVF" >"$TEST_TMP/out.txt" 2>&1
 ec=$?
@@ -361,7 +365,7 @@ assert_eq "nfs_rotate_exit" "0" "$ec"
 rotated=$(ls "$TEST_TMP"/log_nfs.* 2>/dev/null | head -1 || true)
 assert_file "nfs_rotate_backup" "$rotated"
 assert_grep "nfs_rotate_old_content" "ancient" "$rotated"
-assert_grep "nfs_rotate_new_log" "Testing SSH|Starting SSH|Sync completed" "$TEST_TMP/log_nfs"
+assert_grep "nfs_rotate_new_log" "Testing SSH|Starting ssh job|Sync completed|Job arch" "$TEST_TMP/log_nfs"
 
 # --- auto-split when file count > SYNC_MAX_FILES ---
 setup
@@ -395,7 +399,8 @@ assert_grep "nfs_split_books_argv" "/mnt/arch/books/" "$FAKE_STATE/rsync_argv.lo
 # excluded child basename (download/) must not be rsynced when splitting
 setup
 write_sync_nfs_env "$ENVF"
-printf '\nARCH_EXCLUDE_PATTERNS=".DS_Store *.tmp download/"\n' >>"$ENVF"
+# include download/ in excludes (comma-separated)
+sed -i 's/excludes=\.DS_Store,\*\.tmp/excludes=.DS_Store,*.tmp,download\//' "$ENVF"
 echo 50000 >"$FAKE_STATE/find_count_mnt_arch"
 printf '%s\n' /mnt/arch/music /mnt/arch/download >"$FAKE_STATE/find_dirs"
 echo 100 >"$FAKE_STATE/find_count_mnt_arch_music"

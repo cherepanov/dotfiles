@@ -21,13 +21,13 @@ UART_BAUD=57600
 UART_USB_TGZ=/mnt/sda1/infra_replica.tgz
 UART_HOST_USB=/media/ac/KIMAX
 INFRA_STAGING=/tmp/should-not-ship
-ARCH_REMOTE_HOST=192.168.2.88
-WH_REMOTE_HOST=192.168.2.73
+SYNC_JOBS="arch|ssh|download@192.168.2.88|/mnt/arch|/mnt/sda1/nfs|split=0 log=/mnt/sda1/a.log lock=/var/run/a.lock"
 ENABLE_SSH_DOG=0
 INSTALL_CRON=1
 INSTALL_EXPORTS=1
 EXPORTS_LINE="/mnt/sda1 192.168.2.0/24(rw)"
 SSH_KEY=/root/.ssh/id_rsa
+CRON_FOLDERS_ROOT=/mnt/sda1/nfs
 EOF
 
 set +e
@@ -35,11 +35,11 @@ set +e
 ec=$?
 set -e
 assert_eq "pack_exit" "0" "$ec"
-assert_file "pack_staging_files" "$work/.staging/files/usr/bin/sync-nfs"
+assert_file "pack_staging_files" "$work/.staging/files/usr/bin/sync-job"
 assert_file "pack_staging_remote" "$work/.staging/install-remote.sh"
 assert_file "pack_staging_env" "$work/.staging/infra_replica.env"
 assert_file "pack_tgz" "$work/infra_replica.tgz"
-assert_grep "pack_env_has_arch" "ARCH_REMOTE_HOST=192.168.2.88" "$work/.staging/infra_replica.env"
+assert_grep "pack_env_has_jobs" "SYNC_JOBS=" "$work/.staging/infra_replica.env"
 # host-only keys must not appear as assignments
 if grep -qE '^OPENWRT_HOST=' "$work/.staging/infra_replica.env"; then
 	FAIL=$((FAIL + 1))
@@ -90,8 +90,7 @@ ec=$?
 set -e
 assert_eq "remote_install_exit" "0" "$ec"
 assert_file "remote_sync_job" "$root/usr/bin/sync-job"
-assert_file "remote_sync_nfs" "$root/usr/bin/sync-nfs"
-assert_file "remote_sync_wh" "$root/usr/bin/sync-wh"
+assert_file "remote_imperial" "$root/usr/bin/imperial_march_hdd.sh"
 assert_file "remote_jobs_lib" "$root/usr/lib/infra_replica/jobs.sh"
 assert_file "remote_ssh_dog" "$root/usr/bin/ssh-dog"
 assert_file "remote_nfs_wd" "$root/usr/bin/nfs-watchdog.sh"
@@ -108,8 +107,10 @@ else
 	FAIL=$((FAIL + 1))
 	printf '  FAIL remote_sync_is_symlink\n'
 fi
-assert_grep "remote_cron_nfs" "sync-nfs" "$root/etc/crontabs/root"
-assert_grep "remote_cron_wh" "sync-wh" "$root/etc/crontabs/root"
+assert_grep "remote_cron_pipeline" "sync-job --pipeline" "$root/etc/crontabs/root"
+# exactly one sync-job cron line
+_cron_n=$(grep -c 'sync-job' "$root/etc/crontabs/root" || true)
+assert_eq "remote_cron_one_line" "1" "$_cron_n"
 assert_grep "remote_cron_kept" "keepme" "$root/etc/crontabs/root"
 # old /usr/bin/sync cron line dropped
 if grep -qE '/usr/bin/sync$' "$root/etc/crontabs/root"; then

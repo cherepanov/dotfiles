@@ -1,5 +1,5 @@
 #!/bin/ash
-# infra_replica: run configurable sync jobs (proto ssh|nfs)
+# infra_replica: run SYNC_JOBS (proto ssh|nfs) or SYNC_PIPELINE
 INFRA_ENV="${INFRA_ENV:-/etc/infra_replica.env}"
 [ -f "$INFRA_ENV" ] && . "$INFRA_ENV"
 
@@ -25,6 +25,7 @@ trap cleanup INT TERM
 FORCE_SYNC=false
 DRY_RUN=false
 KILL_EXISTING=false
+RUN_PIPELINE=false
 JOB_IDS=
 
 while [ $# -gt 0 ]; do
@@ -32,13 +33,18 @@ while [ $# -gt 0 ]; do
 	--force) FORCE_SYNC=true; shift ;;
 	--dry-run) DRY_RUN=true; shift ;;
 	--kill-existing) KILL_EXISTING=true; shift ;;
+	--pipeline) RUN_PIPELINE=true; shift ;;
 	--help)
-		echo "Usage: $0 [--force] [--dry-run] [--kill-existing] [job_id...]"
-		echo "  No job_id: run every job in SYNC_JOBS (or legacy arch + wh_*)."
+		echo "Usage: $0 [--force] [--dry-run] [--kill-existing] [--pipeline] [job_id...]"
+		echo "  --pipeline     Run SYNC_PIPELINE (optional march + folders + job ids)"
+		echo "  No job_id:     run every job in SYNC_JOBS (not the pipeline)"
 		echo "  Line: id|proto|endpoint|remote|local|opt=val..."
 		echo "  proto: ssh (endpoint user@host) | nfs (endpoint host:/export)"
-		echo "  opts: split= max_files= excludes= timeout= log= lock= perm_scrub="
-		echo "        ignore_errors= mount= mountpoint= nfs_opts= key= (unknown=warn)"
+		echo "  opts: split= max_files= excludes= (comma-separated) excludes_file="
+		echo "        timeout= log= lock= match_local= perm_scrub= ignore_errors="
+		echo "        mount= mountpoint= nfs_opts= key= ssh_timeout="
+		echo "        ssh_retries= ssh_backoff=  (unknown=warn)"
+		echo "  Requires SYNC_JOBS; --pipeline also needs SYNC_PIPELINE"
 		exit 0
 		;;
 	--*)
@@ -52,24 +58,36 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-if [ -z "$(echo $JOB_IDS)" ]; then
-	if [ -n "${SYNC_JOBS:-}" ]; then
-		_tmp=$(mktemp)
-		printf '%s\n' "$SYNC_JOBS" >"$_tmp"
-		while IFS= read -r _line || [ -n "$_line" ]; do
-			_line=$(printf '%s' "$_line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-			[ -n "$_line" ] || continue
-			case "$_line" in \#*) continue ;; esac
-			JOB_IDS="$JOB_IDS ${_line%%|*}"
-		done <"$_tmp"
-		rm -f "$_tmp"
-	else
-		JOB_IDS="arch"
-		JOB_IDS="$JOB_IDS $(sync_job_default_wh_ids | tr '\n' ' ')"
+if [ "$RUN_PIPELINE" = true ]; then
+	if [ -n "$(echo $JOB_IDS)" ]; then
+		log_message "ERROR: --pipeline does not take job ids"
+		exit 1
 	fi
+	if [ -z "${SYNC_JOBS:-}" ]; then
+		log_message "ERROR: SYNC_JOBS is empty — configure jobs in $INFRA_ENV"
+		exit 1
+	fi
+	# Ensure pipeline logs somewhere before first step sets LOG_FILE
+	LOG_FILE="${LOG_FILE:-${CRON_FOLDERS_OUT:-/mnt/sda1/folders.txt}.pipeline.log}"
+	_plogdir=${LOG_FILE%/*}
+	[ "$_plogdir" = "$LOG_FILE" ] || mkdir -p "$_plogdir" 2>/dev/null || true
+	sync_pipeline_run
+	sync_exit_status $?
+fi
+
+if [ -z "${SYNC_JOBS:-}" ]; then
+	log_message "ERROR: SYNC_JOBS is empty — configure jobs in $INFRA_ENV"
+	exit 1
+fi
+
+if [ -z "$(echo $JOB_IDS)" ]; then
+	JOB_IDS=$(sync_job_all_ids | tr '\n' ' ')
+fi
+if [ -z "$(echo $JOB_IDS)" ]; then
+	log_message "ERROR: no job ids to run"
+	exit 1
 fi
 
 # shellcheck disable=SC2086
 sync_jobs_run_ids $JOB_IDS
-sync_result=$?
-sync_exit_status "$sync_result"
+sync_exit_status $?

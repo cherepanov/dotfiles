@@ -540,6 +540,27 @@ rsync_oom_exit() {
 	[ "$1" -eq 12 ] || [ "$1" -eq 137 ]
 }
 
+# Return 0 if the sync transport looks dead (SSH unreachable).
+# Exit 255 → always; exit 12 → only if a follow-up SSH probe fails.
+# local/nfs transport → never (return 1). Used before OOM-split and by ssh_retries.
+sync_transport_dead() {
+	_ec=$1
+	[ "${SYNC_TRANSPORT:-ssh}" = ssh ] || return 1
+	[ -n "${REMOTE_USER:-}" ] && [ -n "${REMOTE_HOST:-}" ] || return 1
+	[ -n "${SSH_KEY:-}" ] || return 1
+	if [ "$_ec" -eq 255 ]; then
+		return 0
+	fi
+	if [ "$_ec" -eq 12 ]; then
+		if ! run_with_timeout "${SSH_TIMEOUT:-30}" ssh -i "$SSH_KEY" -y \
+			-o "StrictHostKeyChecking=${SSH_STRICT_HOSTKEY:-accept-new}" \
+			"$REMOTE_USER@$REMOTE_HOST" "echo ok" </dev/null >/dev/null 2>&1; then
+			return 0
+		fi
+	fi
+	return 1
+}
+
 # True if basename matches an EXCLUDE_PATTERNS entry (so split skips e.g. download/).
 child_basename_excluded() {
 	_cb=$1
@@ -591,6 +612,10 @@ sync_remote_tree() {
 		rsync_tree_once "$1" "$2"
 		_ec=$?
 		if rsync_oom_exit "$_ec" && [ "$SYNC_SPLIT_ON_OOM" = 1 ]; then
+			if sync_transport_dead "$_ec"; then
+				log_message "rsync exit $_ec with transport dead at $1 — not OOM-splitting"
+				return $_ec
+			fi
 			log_message "rsync exit $_ec (OOM?) at $1 — splitting children"
 			sync_remote_tree "$1" "$2" "$_s_depth" 1
 			return $?
@@ -601,6 +626,10 @@ sync_remote_tree() {
 	_dirlist=$(mktemp)
 	if ! remote_list_dirs "$1" >"$_dirlist"; then
 		rm -f "$_dirlist"
+		if sync_transport_dead 12; then
+			log_message "ERROR: cannot list children of $1 (transport dead)"
+			return 12
+		fi
 		log_message "ERROR: cannot list children of $1"
 		return 1
 	fi

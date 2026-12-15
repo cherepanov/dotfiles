@@ -39,7 +39,9 @@ fi
 mkdir -p "$R/usr/bin" "$R/usr/lib/infra_replica" "$R/etc/init.d" "$R/etc/crontabs"
 cp -a "$FILES/usr/bin/." "$R/usr/bin/"
 cp -a "$FILES/usr/lib/infra_replica/." "$R/usr/lib/infra_replica/"
-chmod 755 "$R/usr/bin/sync-job" "$R/usr/bin/sync-nfs" "$R/usr/bin/sync-wh" "$R/usr/bin/ssh-dog" "$R/usr/bin/nfs-watchdog.sh"
+# drop retired wrappers if present from older installs
+rm -f "$R/usr/bin/sync-nfs" "$R/usr/bin/sync-wh"
+chmod 755 "$R/usr/bin/sync-job" "$R/usr/bin/imperial_march_hdd.sh" "$R/usr/bin/ssh-dog" "$R/usr/bin/nfs-watchdog.sh"
 cp -a "$FILES/etc/init.d/ssh-dog" "$R/etc/init.d/ssh-dog"
 cp -a "$FILES/etc/init.d/nfs-watchdog" "$R/etc/init.d/nfs-watchdog"
 chmod 755 "$R/etc/init.d/ssh-dog" "$R/etc/init.d/nfs-watchdog"
@@ -75,17 +77,11 @@ merge_cron() {
 	[ -f "$frag" ] || return 0
 	mkdir -p "$R/etc/crontabs"
 	touch "$R/etc/crontabs/root"
-	grep -vE '/usr/bin/sync-nfs|/usr/bin/sync-wh|/usr/bin/sync$|folders\.txt|infra_replica' "$R/etc/crontabs/root" >/tmp/crontab.root.new || true
-	arch_tgt="${ARCH_LOCAL_TARGET:-/mnt/sda1/nfs}"
-	folders_out="${CRON_FOLDERS_OUT:-/mnt/sda1/folders.txt}"
-	h16="${CRON_FOLDERS_HOUR:-16}"
-	h18="${CRON_SYNC_NFS_HOUR:-18}"
-	h22="${CRON_SYNC_WH_HOUR:-22}"
+	grep -vE '/usr/bin/sync-nfs|/usr/bin/sync-wh|/usr/bin/sync-job|/usr/bin/sync$|folders\.txt|infra_replica' "$R/etc/crontabs/root" >/tmp/crontab.root.new || true
+	h18="${CRON_PIPELINE_HOUR:-${CRON_SYNC_ARCH_HOUR:-${CRON_SYNC_NFS_HOUR:-18}}}"
 	{
 		cat /tmp/crontab.root.new
-		echo "0 ${h16} * * * find ${arch_tgt} -type d -name \".rsync-partial\" 2>/dev/null | sed 's|/\.rsync-partial\$||' | sort -u > ${folders_out}"
-		echo "0 ${h18} * * * /usr/bin/sync-nfs"
-		echo "0 ${h22} * * * /usr/bin/sync-wh"
+		echo "0 ${h18} * * * /usr/bin/sync-job --pipeline"
 	} >"$R/etc/crontabs/root"
 	chmod 600 "$R/etc/crontabs/root"
 	[ -z "$R" ] && /etc/init.d/cron restart 2>/dev/null || true
@@ -107,6 +103,6 @@ fi
 
 echo "==> done"
 echo "    env: ${R}/etc/infra_replica.env"
-echo "    bins: sync-job sync-nfs sync-wh ssh-dog nfs-watchdog.sh"
+echo "    bins: sync-job ssh-dog nfs-watchdog.sh"
 [ -z "$R" ] && command -v rsync >/dev/null && rsync --version | head -1 || true
 ls -la "$R/usr/bin/sync"

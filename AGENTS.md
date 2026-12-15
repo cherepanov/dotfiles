@@ -39,4 +39,4 @@ Installers that touch the system live in `bin/`; file payloads they install live
 
 ## Git
 
-Commit only when the user asks. Never force-push `master`.
+Leave the tree dirty for human review. Commit or push only after the user reviews the diff and explicitly asks. Never force-push `master`.
