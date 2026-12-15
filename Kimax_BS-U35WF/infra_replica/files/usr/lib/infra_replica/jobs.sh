@@ -234,13 +234,14 @@ sync_via_ssh() {
 		if ! sync_transport_dead "$_ec" || [ "$_attempt" -ge "$_retries" ]; then
 			break
 		fi
-		_sleep=$((_backoff * _attempt))
-		log_message "WARNING: SSH dead during $JOB_ID (exit $_ec); retry ${_attempt}/${_retries} after ${_sleep}s"
-		sleep "$_sleep"
-		# Wait until SSH answers again (up to one backoff window), then retry transfer.
-		_wait_end=$((_sleep))
-		_w=0
-		while [ "$_w" -lt "$_wait_end" ]; do
+		# Budget = backoff×attempt: short cool-down, then poll until SSH up or budget spent.
+		_budget=$((_backoff * _attempt))
+		_cool=10
+		[ "$_cool" -gt "$_budget" ] && _cool=$_budget
+		log_message "WARNING: SSH dead during $JOB_ID (exit $_ec); retry ${_attempt}/${_retries} (cool ${_cool}s, poll up to ${_budget}s)"
+		[ "$_cool" -gt 0 ] && sleep "$_cool"
+		_w=$_cool
+		while [ "$_w" -lt "$_budget" ]; do
 			if run_with_timeout "$SSH_TIMEOUT" ssh -i "$SSH_KEY" -y \
 				-o "StrictHostKeyChecking=$SSH_STRICT_HOSTKEY" \
 				"$REMOTE_USER@$REMOTE_HOST" "echo ok" </dev/null >/dev/null 2>&1; then

@@ -47,7 +47,7 @@ cron: sync-job --pipeline @18
 
 **opts:** `split=` `max_files=` `excludes=` (comma-separated) `excludes_file=` `timeout=` `log=` `lock=` `match_local=` `perm_scrub=` `ignore_errors=` `mount=` `mountpoint=` `nfs_opts=` `key=` `ssh_timeout=` `ssh_retries=` `ssh_backoff=` — unknown keys warn and are ignored.
 
-**SSH dead retry:** `sync_transport_dead` — exit `255`, or `12` when SSH probe fails. Before OOM-split, if transport is dead, return that exit (no split). Outer `ssh_retries` / `ssh_backoff` then sleep `backoff * attempt` (default 60), wait for SSH, retry. Exit `12` with SSH still up → OOM-split as before. `perm_scrub` uses the **last attempt’s** rsync log only.
+**SSH dead retry:** `sync_transport_dead` — exit `255`, or `12` when SSH probe fails. Before OOM-split, if transport is dead, return that exit (no split). Outer `ssh_retries` / `ssh_backoff`: budget `backoff * attempt` (default 60) — cool 10s (capped by budget), then poll SSH every 5s until up or budget spent, then retry. Exit `12` with SSH still up → OOM-split as before. `perm_scrub` uses the **last attempt’s** rsync log only.
 
 **CLI:** `sync-job [--force] [--dry-run] [--kill-existing] [--pipeline] [job_id…]`  
 - `--pipeline` → run `SYNC_PIPELINE` tokens in order:  
