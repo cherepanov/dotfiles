@@ -55,7 +55,7 @@ sync_job_opt() {
 }
 
 sync_job_warn_unknown_opts() {
-	_known="excludes excludes_file split max_files timeout key strict_hostkey perm_scrub ignore_errors mount mountpoint nfs_opts log lock ssh_timeout ssh_retries ssh_backoff match_local"
+	_known="excludes excludes_file split max_files timeout idle_timeout key strict_hostkey perm_scrub ignore_errors mount mountpoint nfs_opts log lock ssh_timeout ssh_retries ssh_backoff match_local"
 	_tok=
 	for _tok in $JOB_OPTS; do
 		_k=${_tok%%=*}
@@ -83,6 +83,10 @@ sync_job_apply_shared_opts() {
 	_to=$(sync_job_opt timeout)
 	if [ -n "$_to" ]; then
 		RSYNC_TIMEOUT=$_to
+	fi
+	_idle=$(sync_job_opt idle_timeout)
+	if [ -n "$_idle" ]; then
+		RSYNC_IDLE_TIMEOUT=$_idle
 	fi
 	_sto=$(sync_job_opt ssh_timeout)
 	if [ -n "$_sto" ]; then

@@ -46,6 +46,74 @@ ec=$?
 set -e
 assert_eq "common_exit_24_ok" "0" "$ec"
 
+# telegram_urlencode
+assert_eq "tg_urlencode_space" "a%20b" "$(printf 'a b' | telegram_urlencode)"
+assert_eq "tg_urlencode_plain" "job_wh" "$(printf 'job_wh' | telegram_urlencode)"
+
+# notify_sync_fail: off / no secrets → no fetch; TG_NOTIFY=1 + secrets → post
+fake_fetch=$TEST_TMP/bin/fake-tg-fetch
+mkdir -p "$TEST_TMP/bin"
+cat >"$fake_fetch" <<'EOF'
+#!/bin/sh
+echo "$*" >"${FAKE_STATE}/tg_argv"
+while [ $# -gt 0 ]; do
+	[ "$1" = "--post-data" ] && { echo "$2" >"${FAKE_STATE}/tg_body"; }
+	shift
+done
+exit 0
+EOF
+chmod +x "$fake_fetch"
+rm -f "${FAKE_STATE}/tg_argv" "${FAKE_STATE}/tg_body"
+TG_NOTIFY=0
+TG_BOT_TOKEN=test-token-123
+TG_CHAT_ID=-100999
+TG_FETCH=$fake_fetch
+LOG_FILE=$TEST_TMP/log_tg
+: >"$LOG_FILE"
+notify_sync_fail 12
+assert_not_file "tg_skip_when_notify_off" "${FAKE_STATE}/tg_argv"
+
+unset TG_BOT_TOKEN TG_CHAT_ID
+TG_NOTIFY=1
+notify_sync_fail 12
+assert_not_file "tg_skip_without_secrets" "${FAKE_STATE}/tg_argv"
+
+# notify + sync_exit_status hard fail posts once; exit 24 does not
+TG_NOTIFY=1
+TG_BOT_TOKEN=test-token-123
+TG_CHAT_ID=-100999
+TG_API_BASE=https://tg.test.invalid
+TG_FETCH=$fake_fetch
+SYNC_NAME=sync-job
+JOB_ID=wh_home
+rm -f "${FAKE_STATE}/tg_argv" "${FAKE_STATE}/tg_body"
+notify_sync_fail 12
+assert_file "tg_notify_wrote_argv" "${FAKE_STATE}/tg_argv"
+assert_grep "tg_notify_url_token" "bottest-token-123/sendMessage" "${FAKE_STATE}/tg_argv"
+assert_grep "tg_notify_body_chat" "chat_id=-100999" "${FAKE_STATE}/tg_body"
+assert_grep "tg_notify_body_exit" "exit%3D12" "${FAKE_STATE}/tg_body"
+assert_grep "tg_notify_body_job" "job%3Dwh_home" "${FAKE_STATE}/tg_body"
+
+rm -f "${FAKE_STATE}/tg_argv" "${FAKE_STATE}/tg_body"
+set +e
+(LOG_FILE=$TEST_TMP/log_tg2; : >"$LOG_FILE"; sync_exit_status 24)
+ec=$?
+set -e
+assert_eq "tg_exit_24_no_notify_ec" "0" "$ec"
+assert_not_file "tg_exit_24_no_notify" "${FAKE_STATE}/tg_argv"
+
+set +e
+(LOG_FILE=$TEST_TMP/log_tg3; : >"$LOG_FILE"; sync_exit_status 12)
+ec=$?
+set -e
+assert_eq "tg_exit_12_preserves_ec" "12" "$ec"
+assert_file "tg_exit_12_notified" "${FAKE_STATE}/tg_argv"
+unset TG_NOTIFY TG_BOT_TOKEN TG_CHAT_ID TG_API_BASE TG_FETCH JOB_ID
+
+assert_grep "tg_env_example_notify" "^TG_NOTIFY=" "$PKG_DIR/.env.example"
+assert_grep "tg_env_example_token" "^TG_BOT_TOKEN=" "$PKG_DIR/.env.example"
+assert_grep "tg_env_example_chat" "^TG_CHAT_ID=" "$PKG_DIR/.env.example"
+
 # ps_not_self: field equality, not substring (PID 12 must not drop 120)
 filtered=$(printf '%s\n' '12 self' '120 sync-nfs' '121 other' | ps_not_self_from 12)
 assert_grep "ps_not_self_keeps_120" "^120 " <(echo "$filtered")
@@ -151,6 +219,33 @@ else
 fi
 
 assert_grep "ssh_strict_accept_new" "SSH_STRICT_HOSTKEY=.*accept-new|accept-new" "$INFRA_LIB_DIR/common.sh"
+assert_grep "ssh_rsh_keepalive" "ServerAliveInterval" "$INFRA_LIB_DIR/common.sh"
+SSH_KEY=/tmp/k SSH_STRICT_HOSTKEY=accept-new
+assert_grep "ssh_rsh_cmd_alive" "ServerAliveInterval=30" <(ssh_rsh_cmd)
+RSYNC_IDLE_TIMEOUT=0
+assert_eq "idle_timeout_off" "" "$(rsync_idle_timeout_arg || true)"
+RSYNC_IDLE_TIMEOUT=300
+assert_eq "idle_timeout_on" "--timeout=300" "$(rsync_idle_timeout_arg)"
+RSYNC_IDLE_TIMEOUT=0
+# sync_transport_dead: 30 always; 1 never (ssh transport)
+SYNC_TRANSPORT=ssh REMOTE_USER=u REMOTE_HOST=h SSH_KEY=/dev/null
+set +e
+sync_transport_dead 30
+_ec=$?
+set -e
+assert_eq "transport_dead_idle_30" "0" "$_ec"
+set +e
+sync_transport_dead 1
+_ec=$?
+set -e
+assert_eq "transport_dead_other_ec" "1" "$_ec"
+SYNC_TRANSPORT=local
+set +e
+sync_transport_dead 30
+_ec=$?
+set -e
+assert_eq "transport_dead_local_never" "1" "$_ec"
+SYNC_TRANSPORT=ssh
 
 # sync_drop_caches writes 3 to override path
 _dc=$TEST_TMP/drop_caches_unit

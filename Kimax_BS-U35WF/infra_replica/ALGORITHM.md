@@ -14,10 +14,14 @@ Router wipe-restore archive: `../backup/ALGORITHM.md`.
 require root
 ensure user WH_REMOTE_USER (default backup) — still used by setup-wh-host.sh only
 if shell ∈ {nologin, false}: usermod -s /bin/bash
-fetch Kimax id_rsa.pub (OPENWRT_HOST) or KIMAX_PUBKEY_FILE → ~backup/.ssh/authorized_keys
-optional setfacl -m u:backup:rx on ACL_HOME_DIR
+fetch Kimax id_rsa.pub (OPENWRT_HOST) as SUDO_USER when set, else root ssh; or KIMAX_PUBKEY_FILE → ~backup/.ssh/authorized_keys
+optional setfacl -m u:backup:rx on ACL_HOME_DIR (+ default inherit)
+ACL scrub: each ACL_HOME/**/.ssh — drop default ACL, keep u:backup:rx; strip ACL + chmod 600 on id_* (!*.pub) and *.pem
+secrets-backup: install wh-host/secrets-backup.sh + list for SUDO_USER (else ACL_HOME owner); user crontab → tar -T list → ~/Backups/secrets/secrets.tar.gz
 print ls of /home /etc /opt as backup
 ```
+
+`wh_home` excludes live SSH private keys (`*/.ssh/id_*`, `*.pem`). The user-cron tarball under `Backups/secrets/` is what gets synced instead.
 
 ---
 
@@ -45,9 +49,11 @@ cron: sync-job --pipeline @18
 | `nfs` | `host:/export` | rsync from local mount (`mountpoint=`, optional `mount=1`) |
 | other | — | hard fail |
 
-**opts:** `split=` `max_files=` `excludes=` (comma-separated) `excludes_file=` `timeout=` `log=` `lock=` `match_local=` `perm_scrub=` `ignore_errors=` `mount=` `mountpoint=` `nfs_opts=` `key=` `ssh_timeout=` `ssh_retries=` `ssh_backoff=` — unknown keys warn and are ignored.
+**opts:** `split=` `max_files=` `excludes=` (comma-separated) `excludes_file=` `timeout=` `idle_timeout=` `log=` `lock=` `match_local=` `perm_scrub=` `ignore_errors=` `mount=` `mountpoint=` `nfs_opts=` `key=` `ssh_timeout=` `ssh_retries=` `ssh_backoff=` — unknown keys warn and are ignored.
 
-**SSH dead retry:** `sync_transport_dead` — exit `255`, or `12` when SSH probe fails. Before OOM-split, if transport is dead, return that exit (no split). Outer `ssh_retries` / `ssh_backoff`: budget `backoff * attempt` (default 60) — cool 10s (capped by budget), then poll SSH every 5s until up or budget spent, then retry. Exit `12` with SSH still up → OOM-split as before. `perm_scrub` uses the **last attempt’s** rsync log only.
+**Idle / black-hole SSH:** `idle_timeout=N` → rsync `--timeout=N` (I/O idle seconds). Rsync `--rsh` always adds `ServerAliveInterval` / `ServerAliveCountMax` (defaults 30 / 3). Exit `30` (idle timeout) is transport-dead.
+
+**SSH dead retry:** `sync_transport_dead` — exit `255`, `30`, or `12` when SSH probe fails. Before OOM-split, if transport is dead, return that exit (no split). Split child loop aborts siblings on transport-dead. Outer `ssh_retries` / `ssh_backoff`: budget `backoff * attempt` (default 60) — cool 10s (capped by budget), then poll SSH every 5s until up or budget spent, then retry. Exit `12` with SSH still up → OOM-split as before. `perm_scrub` uses the **last attempt’s** rsync log only.
 
 **CLI:** `sync-job [--force] [--dry-run] [--kill-existing] [--pipeline] [job_id…]`  
 - `--pipeline` → run `SYNC_PIPELINE` tokens in order:  
@@ -76,3 +82,6 @@ Unchanged: `ssh-dog`, `nfs-watchdog` (`NFS_*` / `MOUNT_POINT` for client mount u
 | `SYNC_TRANSPORT=ssh\|local` | remote SSH vs local NFS-mount rsync |
 | `sync_remote_tree` | auto-split |
 | `sync_job_*` / `sync_via_ssh` / `sync_via_nfs` | job table |
+| `notify_sync_fail` | on hard fail (`sync_exit_status` ≠0/24): Telegram `sendMessage` if `TG_NOTIFY=1` and both secrets set; `uclient-fetch`/`wget`; never changes exit |
+
+**Telegram** (`.env` → `/etc/infra_replica.env`): `TG_NOTIFY=0|1`, `TG_BOT_TOKEN`, `TG_CHAT_ID`. Off unless `TG_NOTIFY=1`. Needs WAN to `api.telegram.org`.

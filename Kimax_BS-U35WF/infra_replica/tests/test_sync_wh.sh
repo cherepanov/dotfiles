@@ -85,6 +85,8 @@ assert_grep "wh_skip_compress" "--skip-compress=.*mp3" "$FAKE_STATE/rsync_argv.l
 # default / env excludes cover Cursor (fix 5)
 assert_grep "wh_exclude_cursor_default" "Cursor" "$PKG_DIR/.env.example"
 assert_grep "wh_exclude_cursor_env_example" "Cursor" "$PKG_DIR/.env.example"
+assert_grep "wh_exclude_claude" "Claude" "$PKG_DIR/.env.example"
+assert_grep "wh_idle_timeout_example" "idle_timeout=300" "$PKG_DIR/.env.example"
 assert_file "wh_target_home" "$TEST_TMP/out_wh/home"
 assert_file "wh_target_etc" "$TEST_TMP/out_wh/etc"
 assert_file "wh_target_opt" "$TEST_TMP/out_wh/opt"

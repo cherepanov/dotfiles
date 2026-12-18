@@ -141,5 +141,28 @@ set -e
 assert_eq "setup_wh_host_syntax" "0" "$ec"
 assert_grep "setup_wh_host_nologin" "nologin" "$PKG_DIR/setup-wh-host.sh"
 assert_grep "setup_wh_host_authorized" "authorized_keys" "$PKG_DIR/setup-wh-host.sh"
+assert_grep "setup_wh_host_fetch_as_sudo_user" "invoker known_hosts" "$PKG_DIR/setup-wh-host.sh"
+assert_grep "setup_wh_host_fetch_runuser" "runuser -u" "$PKG_DIR/setup-wh-host.sh"
+assert_grep "setup_wh_host_ssh_scrub" "ACL scrub: SSH private keys" "$PKG_DIR/setup-wh-host.sh"
+assert_grep "setup_wh_host_ssh_pem" "name '\\*\\.pem'" "$PKG_DIR/setup-wh-host.sh"
+assert_file "secrets_backup_script" "$PKG_DIR/wh-host/secrets-backup.sh"
+assert_file "secrets_backup_list" "$PKG_DIR/wh-host/secrets-backup.list"
+set +e
+bash -n "$PKG_DIR/wh-host/secrets-backup.sh"
+ec=$?
+set -e
+assert_eq "secrets_backup_syntax" "0" "$ec"
+assert_grep "setup_wh_host_secrets_cron" "infra_replica-secrets-backup" "$PKG_DIR/setup-wh-host.sh"
+assert_grep "secrets_backup_tar_T" "tar -C" "$PKG_DIR/wh-host/secrets-backup.sh"
+
+# smoke: tar from list into temp home
+_sb_home=$TEST_TMP/sb_home
+mkdir -p "$_sb_home/.ssh" "$_sb_home/.config"
+printf 'secret-key\n' >"$_sb_home/.ssh/id_ed25519"
+printf '.ssh/id_ed25519\n' >"$_sb_home/.config/secrets-backup.list"
+HOME="$_sb_home" "$PKG_DIR/wh-host/secrets-backup.sh" >"$TEST_TMP/sb.out" 2>&1
+assert_file "secrets_backup_out" "$_sb_home/Backups/secrets/secrets.tar.gz"
+tar -tzf "$_sb_home/Backups/secrets/secrets.tar.gz" | grep -q 'id_ed25519'
+assert_eq "secrets_backup_tar_lists_key" "0" "$?"
 
 summary test_install

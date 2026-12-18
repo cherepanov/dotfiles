@@ -14,7 +14,8 @@ Parent link: `../tests-infra_replica` → `tests/`.
 | `.env` | Local overrides (gitignored) |
 | `install.sh` | Host: pack + SSH install, UART/USB fallback |
 | `install-remote.sh` | Runs on the Kimax (`INFRA_ROOT=` for tests) |
-| `setup-wh-host.sh` | On **wh2** (LAN host): enable `backup` shell, Kimax key, ACL for `/home` |
+| `setup-wh-host.sh` | On **wh2** (LAN host): enable `backup` shell, Kimax key, ACL for `/home`, user cron secrets tar |
+| `wh-host/` | Host-only: `secrets-backup.sh` + `.list` (installed into the sudo user's home) |
 | `files/usr/bin/` | `sync-job`, `ssh-dog`, `nfs-watchdog.sh` |
 | `files/usr/lib/infra_replica/` | `common.sh`, `jobs.sh`, `backoff.sh`, `env.sh` |
 | `files/etc/` | init.d, exports, cron fragment |
@@ -65,6 +66,10 @@ Then on Kimax: `/usr/bin/sync-job --pipeline` (or cron @18).
 2. Job `timeout=0` = no limit. A small value SIGTERMs large trees mid-transfer.
 3. Never reinstall a custom script as `/usr/bin/sync`.
 4. Watchdogs off by default; NFS server needs kernel packages.
-5. `.env` may contain passwords — keep local.
+5. `.env` may contain passwords / Telegram bot token — keep local.
+6. **Telegram fail notify:** `TG_NOTIFY=1` plus `TG_BOT_TOKEN` + `TG_CHAT_ID` in `.env`. On hard sync/pipeline fail, device POSTs via `uclient-fetch` to Bot API. Needs WAN to `api.telegram.org` (Kimax WAN may block it).
+7. **SSH private keys** stay mode `600` (no `backup` ACL); `wh_home` excludes `*/.ssh/id_*` / `*.pem`. `setup-wh-host.sh` installs a **user cron** (sudo invoker) that runs `~/.local/bin/secrets-backup.sh`: `tar -T ~/.config/secrets-backup.list` → `~/Backups/secrets/secrets.tar.gz` (plaintext, `640`, picked up by `wh_home`). Edit the list for extra paths; re-running setup keeps an existing list. Override schedule with `SECRETS_BACKUP_CRON='0 4 * * *'`.
+8. **Caches / `.local` / `.grok`:** `wh_home` skips `.local/`, `.grok/`, `.cache`, package caches, and `*/.config/Claude/` (Electron junk). `.grok` is packed by the user-cron secrets tar instead. Multi-segment excludes need a `*/` prefix when remote root is `/home`.
+9. **Hung SSH:** `idle_timeout=300` (rsync `--timeout`) + SSH keepalives on `--rsh`; exit 30/255 retries via `ssh_retries`. Split aborts remaining siblings when transport is dead.
 
 Router wipe-restore archive is separate: `../backup/`.

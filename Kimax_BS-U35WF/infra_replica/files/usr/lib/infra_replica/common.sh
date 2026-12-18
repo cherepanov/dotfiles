@@ -330,6 +330,54 @@ sync_interrupt_cleanup() {
 	exit 1
 }
 
+# URL-encode stdin → stdout (RFC 3986 unreserved left as-is). Ash/BusyBox safe.
+telegram_urlencode() {
+	awk '
+	BEGIN { for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i }
+	{
+		n = length($0)
+		for (i = 1; i <= n; i++) {
+			c = substr($0, i, 1)
+			if (c ~ /[A-Za-z0-9_.~-]/) printf "%s", c
+			else printf "%%%02X", ord[c]
+		}
+	}'
+}
+
+# Fail notify via Telegram Bot API. Never changes sync exit.
+# Enable: TG_NOTIFY=1 plus TG_BOT_TOKEN + TG_CHAT_ID (from /etc/infra_replica.env).
+# Optional: TG_API_BASE (default https://api.telegram.org), TG_TIMEOUT (15),
+# TG_FETCH (override binary; else uclient-fetch, then wget).
+notify_sync_fail() {
+	_ec=$1
+	[ "${TG_NOTIFY:-0}" = 1 ] || return 0
+	[ -n "${TG_BOT_TOKEN:-}" ] && [ -n "${TG_CHAT_ID:-}" ] || return 0
+	_fetch=${TG_FETCH:-}
+	if [ -z "$_fetch" ]; then
+		if command -v uclient-fetch >/dev/null 2>&1; then
+			_fetch=uclient-fetch
+		elif command -v wget >/dev/null 2>&1; then
+			_fetch=wget
+		else
+			log_message "WARNING: telegram notify skipped (no uclient-fetch/wget)"
+			return 0
+		fi
+	fi
+	_host=$(hostname 2>/dev/null || echo openwrt)
+	_msg="${_host} ${SYNC_NAME:-sync} failed exit=${_ec}"
+	[ -n "${JOB_ID:-}" ] && _msg="${_msg} job=${JOB_ID}"
+	_text=$(printf '%s' "$_msg" | telegram_urlencode)
+	_cid=$(printf '%s' "$TG_CHAT_ID" | telegram_urlencode)
+	_base=${TG_API_BASE:-https://api.telegram.org}
+	_url="${_base}/bot${TG_BOT_TOKEN}/sendMessage"
+	_body="chat_id=${_cid}&text=${_text}&disable_web_page_preview=1"
+	# Two-arg --post-data so ash and fakes see the body as its own argv.
+	if ! "$_fetch" -q -O /dev/null --timeout="${TG_TIMEOUT:-15}" --post-data "$_body" "$_url" 2>/dev/null; then
+		log_message "WARNING: telegram notify failed"
+	fi
+	return 0
+}
+
 sync_exit_status() {
 	local sync_result=$1
 	if [ "$sync_result" -eq 0 ]; then
@@ -340,6 +388,7 @@ sync_exit_status() {
 		exit 0
 	else
 		log_message "Sync failed with exit code: $sync_result"
+		notify_sync_fail "$sync_result"
 		exit "$sync_result"
 	fi
 }
@@ -350,9 +399,14 @@ sync_exit_status() {
 # SYNC_SPLIT_MAX_DEPTH (default 8): recursion ceiling.
 # SYNC_DRY_RUN=1 → rsync -n (no --delete).
 # Optional SYNC_RSYNC_EXTRA: extra rsync argv (e.g. --ignore-errors).
+# RSYNC_IDLE_TIMEOUT: rsync --timeout=SEC (I/O idle); 0/empty = off. Job opt idle_timeout=.
+# SSH_SERVER_ALIVE_*: keepalives on rsync --rsh so black-hole peers drop.
 SYNC_MAX_FILES="${SYNC_MAX_FILES:-20000}"
 SYNC_SPLIT_ON_OOM="${SYNC_SPLIT_ON_OOM:-1}"
 SYNC_SPLIT_MAX_DEPTH="${SYNC_SPLIT_MAX_DEPTH:-8}"
+RSYNC_IDLE_TIMEOUT="${RSYNC_IDLE_TIMEOUT:-0}"
+SSH_SERVER_ALIVE_INTERVAL="${SSH_SERVER_ALIVE_INTERVAL:-30}"
+SSH_SERVER_ALIVE_COUNT_MAX="${SSH_SERVER_ALIVE_COUNT_MAX:-3}"
 
 # -z with --skip-compress=LIST (/ separated). Default = media/archives (skip zlib).
 # Set empty to omit the flag (compress everything). Override via env / infra_replica.env.
@@ -362,6 +416,23 @@ SYNC_SKIP_COMPRESS="${SYNC_SKIP_COMPRESS:-3gp/aac/aif/aiff/ape/asf/avi/bz2/deb/d
 rsync_skip_compress_arg() {
 	[ -n "$SYNC_SKIP_COMPRESS" ] || return 0
 	printf '%s\n' "--skip-compress=$SYNC_SKIP_COMPRESS"
+}
+
+# Prints --timeout=N or nothing.
+rsync_idle_timeout_arg() {
+	case "${RSYNC_IDLE_TIMEOUT:-0}" in
+	'' | 0 | *[!0-9]*) return 0 ;;
+	esac
+	printf '%s\n' "--timeout=$RSYNC_IDLE_TIMEOUT"
+}
+
+# ssh argv for rsync --rsh= (keepalives kill black-hole TCP after Wi-Fi flaps).
+ssh_rsh_cmd() {
+	printf 'ssh -i %s -y -o StrictHostKeyChecking=%s -o ServerAliveInterval=%s -o ServerAliveCountMax=%s' \
+		"$SSH_KEY" \
+		"${SSH_STRICT_HOSTKEY:-accept-new}" \
+		"${SSH_SERVER_ALIVE_INTERVAL:-30}" \
+		"${SSH_SERVER_ALIVE_COUNT_MAX:-3}"
 }
 
 # Reclaim page cache before a chunk (128MiB Kimax). SYNC_DROP_CACHES=0 to disable.
@@ -439,18 +510,19 @@ rsync_tree_once() {
 	sync_drop_caches
 	_exclude_args=$(build_exclude_args)
 	_skip=$(rsync_skip_compress_arg)
+	_idle=$(rsync_idle_timeout_arg)
 	_src=$(rsync_src_spec "$_remote_abs")
-	_rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY"
+	_rsh=$(ssh_rsh_cmd)
 	if [ "${SYNC_DRY_RUN:-0}" = 1 ]; then
 		if [ "$SYNC_TRANSPORT" = local ]; then
 			run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
 				--stats --human-readable \
-				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				$_exclude_args $_skip $_idle ${SYNC_RSYNC_EXTRA:-} \
 				"$_src" "$_local_abs/"
 		else
 			run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
 				--stats --human-readable --rsh="$_rsh" \
-				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				$_exclude_args $_skip $_idle ${SYNC_RSYNC_EXTRA:-} \
 				"$_src" "$_local_abs/"
 		fi
 	else
@@ -458,13 +530,13 @@ rsync_tree_once() {
 			run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
 				--stats --delete --human-readable \
 				--partial --partial-dir=.rsync-partial \
-				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				$_exclude_args $_skip $_idle ${SYNC_RSYNC_EXTRA:-} \
 				"$_src" "$_local_abs/"
 		else
 			run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
 				--stats --delete --human-readable \
 				--partial --partial-dir=.rsync-partial --rsh="$_rsh" \
-				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				$_exclude_args $_skip $_idle ${SYNC_RSYNC_EXTRA:-} \
 				"$_src" "$_local_abs/"
 		fi
 	fi
@@ -480,18 +552,19 @@ rsync_level_files() {
 	sync_drop_caches
 	_exclude_args=$(build_exclude_args)
 	_skip=$(rsync_skip_compress_arg)
+	_idle=$(rsync_idle_timeout_arg)
 	_src=$(rsync_src_spec "$_remote_abs")
-	_rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=$SSH_STRICT_HOSTKEY"
+	_rsh=$(ssh_rsh_cmd)
 	if [ "${SYNC_DRY_RUN:-0}" = 1 ]; then
 		if [ "$SYNC_TRANSPORT" = local ]; then
 			run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
 				--stats --human-readable --exclude='*/' \
-				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				$_exclude_args $_skip $_idle ${SYNC_RSYNC_EXTRA:-} \
 				"$_src" "$_local_abs/"
 		else
 			run_logged "$RSYNC_TIMEOUT" -- rsync -avzn \
 				--stats --human-readable --exclude='*/' --rsh="$_rsh" \
-				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				$_exclude_args $_skip $_idle ${SYNC_RSYNC_EXTRA:-} \
 				"$_src" "$_local_abs/"
 		fi
 	else
@@ -499,13 +572,13 @@ rsync_level_files() {
 			run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
 				--stats --human-readable --partial --partial-dir=.rsync-partial \
 				--exclude='*/' \
-				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				$_exclude_args $_skip $_idle ${SYNC_RSYNC_EXTRA:-} \
 				"$_src" "$_local_abs/"
 		else
 			run_logged "$RSYNC_TIMEOUT" -- rsync -avz \
 				--stats --human-readable --partial --partial-dir=.rsync-partial \
 				--exclude='*/' --rsh="$_rsh" \
-				$_exclude_args $_skip ${SYNC_RSYNC_EXTRA:-} \
+				$_exclude_args $_skip $_idle ${SYNC_RSYNC_EXTRA:-} \
 				"$_src" "$_local_abs/"
 		fi
 	fi
@@ -540,15 +613,15 @@ rsync_oom_exit() {
 	[ "$1" -eq 12 ] || [ "$1" -eq 137 ]
 }
 
-# Return 0 if the sync transport looks dead (SSH unreachable).
-# Exit 255 → always; exit 12 → only if a follow-up SSH probe fails.
+# Return 0 if the sync transport looks dead (SSH unreachable / idle timeout).
+# Exit 255 → always; 30 → rsync --timeout idle; 12 → only if a follow-up SSH probe fails.
 # local/nfs transport → never (return 1). Used before OOM-split and by ssh_retries.
 sync_transport_dead() {
 	_ec=$1
 	[ "${SYNC_TRANSPORT:-ssh}" = ssh ] || return 1
 	[ -n "${REMOTE_USER:-}" ] && [ -n "${REMOTE_HOST:-}" ] || return 1
 	[ -n "${SSH_KEY:-}" ] || return 1
-	if [ "$_ec" -eq 255 ]; then
+	if [ "$_ec" -eq 255 ] || [ "$_ec" -eq 30 ]; then
 		return 0
 	fi
 	if [ "$_ec" -eq 12 ]; then
@@ -650,6 +723,11 @@ sync_remote_tree() {
 		_ec=$?
 		if [ "$_ec" -ne 0 ] && [ "$_ec" -ne 24 ]; then
 			_overall=$_ec
+			# Don't walk siblings on a dead SSH — outer ssh_retries will restart.
+			if sync_transport_dead "$_ec"; then
+				rm -f "$_dirlist"
+				return $_ec
+			fi
 		fi
 	done <"$_dirlist"
 	rm -f "$_dirlist"

@@ -37,12 +37,17 @@ else
 	log "shell already $cur_shell"
 fi
 
-# Kimax pubkey
+# Kimax pubkey (fetch as SUDO_USER — root usually lacks Kimax known_hosts/keys)
 if [ -z "$PUB_FILE" ]; then
 	PUB_FILE=$(mktemp)
 	trap 'rm -f "$PUB_FILE"' EXIT
 	log "fetching pubkey from $KIMAX_HOST"
-	ssh -o BatchMode=yes -o ConnectTimeout=8 "$KIMAX_HOST" 'cat /root/.ssh/id_rsa.pub' >"$PUB_FILE" \
+	_ssh_fetch=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$KIMAX_HOST" 'cat /root/.ssh/id_rsa.pub')
+	if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+		log "ssh as $SUDO_USER (invoker known_hosts/keys)"
+		_ssh_fetch=(runuser -u "$SUDO_USER" -- "${_ssh_fetch[@]}")
+	fi
+	"${_ssh_fetch[@]}" >"$PUB_FILE" \
 		|| die "cannot read $KIMAX_HOST:/root/.ssh/id_rsa.pub (set KIMAX_PUBKEY_FILE=...)"
 fi
 [ -s "$PUB_FILE" ] || die "empty pubkey file $PUB_FILE"
@@ -97,11 +102,72 @@ if command -v setfacl >/dev/null; then
 			log "warn: setfacl reported failures on ${_n:-?} nodes (continuing)"
 		fi
 		rm -f "$_acl_err"
+		# OpenSSH refuses keys readable by another UID (ACL → agent refused operation).
+		# Keep backup:rx on .ssh dirs; drop default inherit + strip private key ACLs.
+		log "ACL scrub: SSH private keys under $ACL_HOME (no inherit on .ssh)"
+		find "$ACL_HOME" -xdev -type d -name .ssh -print0 \
+			| xargs -0 -r -n 20 sh -c '
+				for d; do
+					setfacl -k "$d" 2>/dev/null || true
+					setfacl -b "$d" 2>/dev/null || true
+					setfacl -m "u:'"$USER_NAME"':rx" "$d" 2>/dev/null || true
+					chmod 700 "$d" 2>/dev/null || true
+				done
+			' _
+		find "$ACL_HOME" -xdev -type f -path '*/.ssh/*' \
+			\( -name 'id_*' ! -name '*.pub' -o -name '*.pem' \) -print0 \
+			| xargs -0 -r -n 50 sh -c '
+				for f; do
+					setfacl -b "$f" 2>/dev/null || true
+					chmod 600 "$f" 2>/dev/null || true
+				done
+			' _
 	else
 		log "no ACL_HOME to grant (set ACL_HOME_DIR=/home/you)"
 	fi
 else
 	log "setfacl missing — other homes may stay unreadable"
+fi
+
+# User cron: tar sensitive paths (list) → ~/Backups/secrets/secrets.tar.gz for wh_home.
+# Owner = sudo invoker, else ACL_HOME owner (not backup/root).
+_here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+_src_script="$_here/wh-host/secrets-backup.sh"
+_src_list="$_here/wh-host/secrets-backup.list"
+_owner=
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+	_owner=$SUDO_USER
+elif [ -n "${ACL_HOME:-}" ] && [ -d "${ACL_HOME:-}" ]; then
+	_owner=$(stat -c %U "$ACL_HOME")
+fi
+if [ -n "$_owner" ] && [ "$_owner" != root ] && [ "$_owner" != "$USER_NAME" ] \
+	&& [ -f "$_src_script" ] && [ -f "$_src_list" ]; then
+	_owner_home=$(getent passwd "$_owner" | cut -d: -f6)
+	[ -n "$_owner_home" ] && [ -d "$_owner_home" ] || die "no home for $_owner"
+	_dst_bin="$_owner_home/.local/bin/secrets-backup.sh"
+	_dst_list="$_owner_home/.config/secrets-backup.list"
+	_cron_tag="infra_replica-secrets-backup"
+	_cron_sched="${SECRETS_BACKUP_CRON:-15 3 * * *}"
+	log "secrets-backup: install for $_owner (user cron, tar -T list)"
+	install -d -m 755 -o "$_owner" -g "$_owner" "$_owner_home/.local/bin" "$_owner_home/.config"
+	# Parent Backups/ may already exist as root from an older run — force owner.
+	install -d -m 755 -o "$_owner" -g "$_owner" "$_owner_home/Backups" "$_owner_home/Backups/secrets"
+	chown "$_owner:$_owner" "$_owner_home/Backups" "$_owner_home/Backups/secrets"
+	install -m 755 -o "$_owner" -g "$_owner" "$_src_script" "$_dst_bin"
+	if [ ! -f "$_dst_list" ]; then
+		install -m 644 -o "$_owner" -g "$_owner" "$_src_list" "$_dst_list"
+	else
+		log "secrets-backup: keep existing $_dst_list"
+	fi
+	_cron_line="$_cron_sched $_dst_bin # $_cron_tag"
+	_old=$(crontab -u "$_owner" -l 2>/dev/null || true)
+	printf '%s\n' "$_old" | grep -v "$_cron_tag" | grep -v '^$' >"/tmp/secrets-backup.cron.$$" || true
+	printf '%s\n' "$_cron_line" >>"/tmp/secrets-backup.cron.$$"
+	crontab -u "$_owner" "/tmp/secrets-backup.cron.$$"
+	rm -f "/tmp/secrets-backup.cron.$$"
+	log "secrets-backup: cron '$_cron_line'"
+else
+	log "secrets-backup: skip (need SUDO_USER or ACL_HOME owner + wh-host/ secrets-backup.*)"
 fi
 
 log "permission check as $USER_NAME"
