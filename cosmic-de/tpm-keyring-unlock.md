@@ -78,6 +78,26 @@ Re-running `install.sh` can offer to disable the profile again. Answer so `pam_f
 
 The session lock runs `cosmic-greeter` as the logged-in user. `/usr/local/sbin/tpm-keyring-unseal` is mode `0700` and owned by root, so the lock screen cannot run it (`exit 127` in the journal) and the keyring password is not injected. The greetd login at boot runs that stack as root, so unseal can work there. The helper stays root-only on purpose. This guide does not change that.
 
-## Later
+## Later: Secure Boot change breaks the seal
 
-A Secure Boot or signing-certificate change moves PCR 7 and the seal breaks. Re-seal with `~/tpm-keyring-unlock/bin/seal.sh`. Ordinary updates of a kernel signed by the same key do not.
+The password is sealed to **PCR 7** (Secure Boot state). Anything that changes that measurement invalidates the seal. Fingerprint login still works; the keyring prompt comes back because unseal fails.
+
+Seen on this machine after an SB/MOK change:
+
+```text
+pam_tpm_keyring_authtok: PAM_AUTHTOK not set yet, attempting TPM keyring unseal
+Esys_Unseal … policy check failed (0x99D)
+tpm-keyring-unseal helper produced no usable output (exit 1)
+```
+
+Typical causes: Restore Factory Keys, enroll/remove a MOK, shim/grub or firmware Secure Boot DB change. Ordinary boots of a kernel still signed by the same enrolled key usually do **not** move PCR 7.
+
+### Restore
+
+```bash
+~/dotfiles/cosmic-de/tpm-keyring-reseal.sh
+```
+
+Checks Secure Boot, shows current PCR 7, probes `tpm-keyring-unseal`, then runs upstream `bin/seal.sh`. Type the GNOME login keyring password (usually the login password). Log out and back in with a finger.
+
+Equivalent one-liner if the probe is unnecessary: `~/tpm-keyring-unlock/bin/seal.sh`.

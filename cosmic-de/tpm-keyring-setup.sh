@@ -194,7 +194,8 @@ stage_install() {
   if already_installed; then
     say "tpm-keyring-unlock is already installed."
     say "Log out and back in with a finger. The keyring prompt should stay away."
-    say "Re-seal later with: $REPO/bin/seal.sh"
+    say "After a Secure Boot / PCR 7 change, re-seal with:"
+    say "  $(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tpm-keyring-reseal.sh"
     return 0
   fi
   if [[ -d "$REPO" ]]; then

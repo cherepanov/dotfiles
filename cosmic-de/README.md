@@ -12,7 +12,8 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 | `shortcuts/custom` | Snapshot of live COSMIC custom shortcuts after import + tweaks |
 | `intel-lpmd-cosmic.md` | Notes only (not installed by `install.sh`) |
 | `tpm-keyring-setup.sh` | Optional. Signed kernel + Secure Boot, then [tpm-keyring-unlock](https://github.com/dmitriitimoshenko/tpm-keyring-unlock) for fingerprint → login keyring |
-| `tpm-keyring-unlock.md` | Guide for that script (not installed by `install.sh`) |
+| `tpm-keyring-reseal.sh` | After Secure Boot / PCR 7 drift: probe unseal, then re-seal (see `tpm-keyring-unlock.md`) |
+| `tpm-keyring-unlock.md` | Guide for those scripts (not installed by `install.sh`) |
 
 ## Install on Ubuntu (like this machine)
 
@@ -51,6 +52,12 @@ Fingerprint login on COSMIC leaves the GNOME keyring locked, because the finger 
 ```
 
 Re-run after each reboot until it launches the installer. On `Let the reader try 3 times…?` type `n`, or fingerprint leaves `common-auth` and the greeter falls back to a password. The lock screen stays on the finger for 5 tries and 30 seconds each; the commands are in `tpm-keyring-unlock.md`.
+
+If fingerprint login works but the **keyring password** returns after a Secure Boot / MOK change, PCR 7 drifted — re-seal:
+
+```bash
+~/dotfiles/cosmic-de/tpm-keyring-reseal.sh
+```
 
 ## Already elsewhere in this repo
 
