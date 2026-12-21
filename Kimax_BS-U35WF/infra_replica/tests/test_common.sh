@@ -219,9 +219,25 @@ else
 fi
 
 assert_grep "ssh_strict_accept_new" "SSH_STRICT_HOSTKEY=.*accept-new|accept-new" "$INFRA_LIB_DIR/common.sh"
-assert_grep "ssh_rsh_keepalive" "ServerAliveInterval" "$INFRA_LIB_DIR/common.sh"
-SSH_KEY=/tmp/k SSH_STRICT_HOSTKEY=accept-new
-assert_grep "ssh_rsh_cmd_alive" "ServerAliveInterval=30" <(ssh_rsh_cmd)
+SSH_KEY=/tmp/k SSH_STRICT_HOSTKEY=accept-new SSH_DROPBEAR_KEEPALIVE=30
+assert_grep "ssh_rsh_cmd_strict" "StrictHostKeyChecking=accept-new" <(ssh_rsh_cmd)
+assert_grep "ssh_rsh_dropbear_K" " -K 30" <(ssh_rsh_cmd)
+if ssh_rsh_cmd | grep -q ServerAlive; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL ssh_rsh_no_serveralive\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS ssh_rsh_no_serveralive\n'
+fi
+SSH_DROPBEAR_KEEPALIVE=0
+if ssh_rsh_cmd | grep -q ' -K '; then
+	FAIL=$((FAIL + 1))
+	printf '  FAIL ssh_rsh_K_off\n'
+else
+	PASS=$((PASS + 1))
+	printf '  PASS ssh_rsh_K_off\n'
+fi
+SSH_DROPBEAR_KEEPALIVE=30
 RSYNC_IDLE_TIMEOUT=0
 assert_eq "idle_timeout_off" "" "$(rsync_idle_timeout_arg || true)"
 RSYNC_IDLE_TIMEOUT=300
@@ -246,6 +262,36 @@ _ec=$?
 set -e
 assert_eq "transport_dead_local_never" "1" "$_ec"
 SYNC_TRANSPORT=ssh
+
+# ensure_sync_hdd_mount
+LOG_FILE=$TEST_TMP/hdd.log
+SKIP_HDD_MOUNT_CHECK=1
+set +e
+ensure_sync_hdd_mount
+_ec=$?
+set -e
+assert_eq "hdd_mount_skip" "0" "$_ec"
+SKIP_HDD_MOUNT_CHECK=0
+HDD_MOUNT=/mnt/__infra_no_such_hdd__
+MOUNT_HDD_BIN=$TEST_TMP/no-such-mount-hdd.sh
+set +e
+ensure_sync_hdd_mount
+_ec=$?
+set -e
+assert_eq "hdd_mount_abort" "1" "$_ec"
+assert_grep "hdd_mount_abort_msg" "still not mounted" "$LOG_FILE"
+printf '#!/bin/sh\nexit 0\n' >"$TEST_TMP/fake-mount-hdd.sh"
+chmod +x "$TEST_TMP/fake-mount-hdd.sh"
+MOUNT_HDD_BIN=$TEST_TMP/fake-mount-hdd.sh
+: >"$LOG_FILE"
+set +e
+ensure_sync_hdd_mount
+_ec=$?
+set -e
+assert_eq "hdd_mount_recover_fail" "1" "$_ec"
+assert_grep "hdd_mount_tried" "trying" "$LOG_FILE"
+HDD_MOUNT=/mnt/sda1
+MOUNT_HDD_BIN=/usr/bin/mount-hdd.sh
 
 # sync_drop_caches writes 3 to override path
 _dc=$TEST_TMP/drop_caches_unit

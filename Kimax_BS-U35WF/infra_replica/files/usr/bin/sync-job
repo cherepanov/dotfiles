@@ -58,6 +58,9 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+LOG_FILE="${LOG_FILE:-/tmp/sync-job-hdd.log}"
+ensure_sync_hdd_mount || exit 1
+
 if [ "$RUN_PIPELINE" = true ]; then
 	if [ -n "$(echo $JOB_IDS)" ]; then
 		log_message "ERROR: --pipeline does not take job ids"

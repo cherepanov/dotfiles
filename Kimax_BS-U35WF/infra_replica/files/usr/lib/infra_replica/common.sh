@@ -294,6 +294,31 @@ kill_existing_syncs() {
 	sleep 2
 }
 
+# Ensure USB HDD mount for sync targets under HDD_MOUNT (default /mnt/sda1).
+# If missing: run mount-hdd.sh once; fail if still unmounted. SKIP_HDD_MOUNT_CHECK=1 to skip.
+ensure_sync_hdd_mount() {
+	_mp=${HDD_MOUNT:-/mnt/sda1}
+	[ "${SKIP_HDD_MOUNT_CHECK:-0}" = 1 ] && return 0
+	if grep -q " ${_mp} " /proc/mounts 2>/dev/null; then
+		return 0
+	fi
+	# LOG_FILE may be on the HDD — use a tmp log until mounted.
+	[ -n "${LOG_FILE:-}" ] || LOG_FILE=/tmp/sync-job-hdd.log
+	_mh=${MOUNT_HDD_BIN:-/usr/bin/mount-hdd.sh}
+	log_message "WARNING: $_mp not mounted — trying $_mh"
+	if [ -x "$_mh" ]; then
+		"$_mh" || true
+	else
+		log_message "ERROR: $_mh missing"
+	fi
+	if grep -q " ${_mp} " /proc/mounts 2>/dev/null; then
+		log_message "HDD mounted at $_mp — continuing"
+		return 0
+	fi
+	log_message "ERROR: $_mp still not mounted — aborting sync"
+	return 1
+}
+
 # Shared SSH key + connectivity + target dir + low-disk warn.
 sync_check_ssh_and_target() {
 	local available_kb
@@ -400,13 +425,12 @@ sync_exit_status() {
 # SYNC_DRY_RUN=1 → rsync -n (no --delete).
 # Optional SYNC_RSYNC_EXTRA: extra rsync argv (e.g. --ignore-errors).
 # RSYNC_IDLE_TIMEOUT: rsync --timeout=SEC (I/O idle); 0/empty = off. Job opt idle_timeout=.
-# SSH_SERVER_ALIVE_*: keepalives on rsync --rsh so black-hole peers drop.
+# SSH_DROPBEAR_KEEPALIVE: dbclient -K N (Dropbear; 3 missed → drop). 0 = off. Not OpenSSH ServerAlive*.
 SYNC_MAX_FILES="${SYNC_MAX_FILES:-20000}"
 SYNC_SPLIT_ON_OOM="${SYNC_SPLIT_ON_OOM:-1}"
 SYNC_SPLIT_MAX_DEPTH="${SYNC_SPLIT_MAX_DEPTH:-8}"
 RSYNC_IDLE_TIMEOUT="${RSYNC_IDLE_TIMEOUT:-0}"
-SSH_SERVER_ALIVE_INTERVAL="${SSH_SERVER_ALIVE_INTERVAL:-30}"
-SSH_SERVER_ALIVE_COUNT_MAX="${SSH_SERVER_ALIVE_COUNT_MAX:-3}"
+SSH_DROPBEAR_KEEPALIVE="${SSH_DROPBEAR_KEEPALIVE:-30}"
 
 # -z with --skip-compress=LIST (/ separated). Default = media/archives (skip zlib).
 # Set empty to omit the flag (compress everything). Override via env / infra_replica.env.
@@ -426,13 +450,14 @@ rsync_idle_timeout_arg() {
 	printf '%s\n' "--timeout=$RSYNC_IDLE_TIMEOUT"
 }
 
-# ssh argv for rsync --rsh= (keepalives kill black-hole TCP after Wi-Fi flaps).
+# ssh argv for rsync --rsh= (Dropbear -K; hang detect also = rsync --timeout).
 ssh_rsh_cmd() {
-	printf 'ssh -i %s -y -o StrictHostKeyChecking=%s -o ServerAliveInterval=%s -o ServerAliveCountMax=%s' \
-		"$SSH_KEY" \
-		"${SSH_STRICT_HOSTKEY:-accept-new}" \
-		"${SSH_SERVER_ALIVE_INTERVAL:-30}" \
-		"${SSH_SERVER_ALIVE_COUNT_MAX:-3}"
+	_rsh="ssh -i $SSH_KEY -y -o StrictHostKeyChecking=${SSH_STRICT_HOSTKEY:-accept-new}"
+	case "${SSH_DROPBEAR_KEEPALIVE:-0}" in
+	'' | 0 | *[!0-9]*) ;;
+	*) _rsh="$_rsh -K $SSH_DROPBEAR_KEEPALIVE" ;;
+	esac
+	printf '%s' "$_rsh"
 }
 
 # Reclaim page cache before a chunk (128MiB Kimax). SYNC_DROP_CACHES=0 to disable.

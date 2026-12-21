@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tar sensitive paths from a list into ~/Backups/secrets/secrets.tar.gz (user cron).
+# Incremental tar of listed $HOME paths → ~/Backups/secrets/
+# Level 0: secrets-L0-YYYY-MM-DD_HHMMSS.tar.gz
+# Later:   secrets-inc-YYYY-MM-DD_HHMMSS.tar.gz  (snapshot: secrets.snar)
 set -euo pipefail
 
 HOME="${HOME:-$(getent passwd "$(id -un)" | cut -d: -f6)}"
@@ -10,7 +12,7 @@ HOME="${HOME:-$(getent passwd "$(id -un)" | cut -d: -f6)}"
 
 LIST="${SECRETS_BACKUP_LIST:-$HOME/.config/secrets-backup.list}"
 OUT_DIR="${SECRETS_BACKUP_DIR:-$HOME/Backups/secrets}"
-OUT="$OUT_DIR/secrets.tar.gz"
+SNAR="$OUT_DIR/secrets.snar"
 
 [ -f "$LIST" ] || {
 	echo "error: missing list $LIST" >&2
@@ -18,8 +20,7 @@ OUT="$OUT_DIR/secrets.tar.gz"
 }
 
 tmp=$(mktemp)
-out_tmp="$OUT_DIR/secrets.tar.gz.tmp"
-trap 'rm -f "$tmp" "$out_tmp"' EXIT
+trap 'rm -f "$tmp" "${out_tmp:-}" "${snar_bak:-}"' EXIT
 
 while IFS= read -r line || [ -n "$line" ]; do
 	case "$line" in
@@ -35,7 +36,40 @@ if [ ! -s "$tmp" ]; then
 fi
 
 mkdir -p "$OUT_DIR"
-tar -C "$HOME" -czf "$out_tmp" -T "$tmp"
+level=inc
+# New chain if snapshot or any L0 is missing.
+if [ ! -f "$SNAR" ] || ! ls "$OUT_DIR"/secrets-L0-*.tar.gz >/dev/null 2>&1; then
+	level=L0
+	rm -f "$SNAR"
+fi
+stamp=$(date +%F_%H%M%S)
+OUT="$OUT_DIR/secrets-${level}-${stamp}.tar.gz"
+# Keep date+time unique so L0 and inc never share a name in the same second.
+while [ -e "$OUT" ]; do
+	sleep 1
+	stamp=$(date +%F_%H%M%S)
+	OUT="$OUT_DIR/secrets-${level}-${stamp}.tar.gz"
+done
+out_tmp="$OUT.tmp"
+snar_bak=
+if [ -f "$SNAR" ]; then
+	snar_bak=$(mktemp)
+	cp -a "$SNAR" "$snar_bak"
+fi
+
+# tar 1 = files vanished/changed while reading live trees (Chrome/Cursor); keep the archive.
+set +e
+tar -C "$HOME" -g "$SNAR" -czf "$out_tmp" -T "$tmp"
+tar_ec=$?
+set -e
+if [ "$tar_ec" -gt 1 ]; then
+	[ -n "$snar_bak" ] && cp -a "$snar_bak" "$SNAR"
+	[ "$level" = L0 ] && rm -f "$SNAR"
+	echo "error: tar failed ($tar_ec)" >&2
+	exit 1
+fi
+[ "$tar_ec" -eq 1 ] && echo "secrets-backup: tar warnings (files changed or vanished)" >&2
 mv -f "$out_tmp" "$OUT"
 chmod 640 "$OUT"
-echo "secrets-backup: wrote $OUT ($(wc -l <"$tmp" | tr -dc '0-9') paths)"
+[ -f "$SNAR" ] && chmod 600 "$SNAR"
+echo "secrets-backup: wrote $OUT ($level, $(wc -l <"$tmp" | tr -dc '0-9') paths)"

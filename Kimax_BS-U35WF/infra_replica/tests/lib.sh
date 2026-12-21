@@ -10,6 +10,9 @@ INFRA_BIN="$PKG_DIR/files/usr/bin"
 INSTALL_SH="$PKG_DIR/install.sh"
 INSTALL_REMOTE="$PKG_DIR/install-remote.sh"
 
+# Host /proc/mounts rarely has Kimax HDD_MOUNT — skip ensure in characterization.
+export SKIP_HDD_MOUNT_CHECK=1
+
 PASS=0
 FAIL=0
 SKIP=0

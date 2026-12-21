@@ -17,11 +17,12 @@ if shell ∈ {nologin, false}: usermod -s /bin/bash
 fetch Kimax id_rsa.pub (OPENWRT_HOST) as SUDO_USER when set, else root ssh; or KIMAX_PUBKEY_FILE → ~backup/.ssh/authorized_keys
 optional setfacl -m u:backup:rx on ACL_HOME_DIR (+ default inherit)
 ACL scrub: each ACL_HOME/**/.ssh — drop default ACL, keep u:backup:rx; strip ACL + chmod 600 on id_* (!*.pub) and *.pem
-secrets-backup: install wh-host/secrets-backup.sh + list for SUDO_USER (else ACL_HOME owner); user crontab → tar -T list → ~/Backups/secrets/secrets.tar.gz
+secrets-backup: install wh-host/secrets-backup.sh + secrets-restore.sh + list for SUDO_USER (else ACL_HOME owner); user crontab → incremental tar -g secrets.snar -T list → ~/Backups/secrets/secrets-L0|inc-YYYY-MM-DD_HHMMSS.tar.gz (tar exit 1 = live-file warnings, keep archive)
+etc-secrets-backup: install wh-host/etc-secrets-backup.sh + list; root crontab → tar -C /etc -T list → $owner/Backups/secrets/etc-secrets.tar.gz
 print ls of /home /etc /opt as backup
 ```
 
-`wh_home` excludes live SSH private keys (`*/.ssh/id_*`, `*.pem`). The user-cron tarball under `Backups/secrets/` is what gets synced instead.
+`wh_home` excludes live SSH private keys and backup@-unreadable trees (browsers/IDE/`.grok`/`.air`/`snap`); user-cron incremental `secrets-L0|inc-*.tar.gz` packs them. `secrets-restore.sh` replays L0 then `inc` archives with stamp ≥ L0, and unpacks `etc-secrets.tar.gz` into `etc/`. `wh_etc` excludes root-only secrets; root-cron `etc-secrets.tar.gz` packs those. Archives land under `Backups/secrets/` for `wh_home`.
 
 ---
 
@@ -51,7 +52,7 @@ cron: sync-job --pipeline @18
 
 **opts:** `split=` `max_files=` `excludes=` (comma-separated) `excludes_file=` `timeout=` `idle_timeout=` `log=` `lock=` `match_local=` `perm_scrub=` `ignore_errors=` `mount=` `mountpoint=` `nfs_opts=` `key=` `ssh_timeout=` `ssh_retries=` `ssh_backoff=` — unknown keys warn and are ignored.
 
-**Idle / black-hole SSH:** `idle_timeout=N` → rsync `--timeout=N` (I/O idle seconds). Rsync `--rsh` always adds `ServerAliveInterval` / `ServerAliveCountMax` (defaults 30 / 3). Exit `30` (idle timeout) is transport-dead.
+**Idle / black-hole SSH:** `idle_timeout=N` → rsync `--timeout=N` (I/O idle). Exit `30` is transport-dead. Rsync `--rsh` adds Dropbear `-K 30` by default (`SSH_DROPBEAR_KEEPALIVE`; 0=off) — not OpenSSH `ServerAlive*`.
 
 **SSH dead retry:** `sync_transport_dead` — exit `255`, `30`, or `12` when SSH probe fails. Before OOM-split, if transport is dead, return that exit (no split). Split child loop aborts siblings on transport-dead. Outer `ssh_retries` / `ssh_backoff`: budget `backoff * attempt` (default 60) — cool 10s (capped by budget), then poll SSH every 5s until up or budget spent, then retry. Exit `12` with SSH still up → OOM-split as before. `perm_scrub` uses the **last attempt’s** rsync log only.
 
@@ -69,9 +70,13 @@ Default `SYNC_PIPELINE="folders arch wh_home wh_etc wh_opt"` (no `march`).
 
 ---
 
-## 2. Watchdogs
+## 2. Watchdogs / HDD
 
 Unchanged: `ssh-dog`, `nfs-watchdog` (`NFS_*` / `MOUNT_POINT` for client mount used by `proto=nfs`).
+
+**mount-hdd** (`START=15`, after `fstab`): wait for `HDD_DEVICE` → `modprobe xfs` → **try mount first** (XFS log replay; fast) → only if mount fails: `xfs_repair -n` then `xfs_repair` (optional `-L` if `HDD_REPAIR_ZERO_LOG=1`) → remount. Do not run full repair before every mount (multi-TB can block boot). `ENABLE_MOUNT_HDD=1`. Needs `xfs-fsck`.
+
+**sync-job start:** `ensure_sync_hdd_mount` — if `HDD_MOUNT` (default `/mnt/sda1`) not in `/proc/mounts`, run `mount-hdd.sh`; still missing → exit 1. `SKIP_HDD_MOUNT_CHECK=1` to skip.
 
 ---
 

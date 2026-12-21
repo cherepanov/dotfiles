@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+# infra_replica: ensure USB HDD is checked + mounted at /mnt/sda1
+
+START=15
+STOP=15
+
+boot() {
+	/usr/bin/mount-hdd.sh
+}
+
+start() {
+	/usr/bin/mount-hdd.sh
+}
+
+stop() {
+	:
+}

@@ -146,23 +146,74 @@ assert_grep "setup_wh_host_fetch_runuser" "runuser -u" "$PKG_DIR/setup-wh-host.s
 assert_grep "setup_wh_host_ssh_scrub" "ACL scrub: SSH private keys" "$PKG_DIR/setup-wh-host.sh"
 assert_grep "setup_wh_host_ssh_pem" "name '\\*\\.pem'" "$PKG_DIR/setup-wh-host.sh"
 assert_file "secrets_backup_script" "$PKG_DIR/wh-host/secrets-backup.sh"
+assert_file "secrets_restore_script" "$PKG_DIR/wh-host/secrets-restore.sh"
 assert_file "secrets_backup_list" "$PKG_DIR/wh-host/secrets-backup.list"
+assert_file "etc_secrets_backup_script" "$PKG_DIR/wh-host/etc-secrets-backup.sh"
+assert_file "etc_secrets_backup_list" "$PKG_DIR/wh-host/etc-secrets-backup.list"
+assert_file "sync_log_grep_script" "$PKG_DIR/sync-log-grep.sh"
+set +e
+bash -n "$PKG_DIR/sync-log-grep.sh"
+ec=$?
+set -e
+assert_eq "sync_log_grep_syntax" "0" "$ec"
+assert_grep "sync_log_grep_hdd_logs" "rsync_sync_wh.log" "$PKG_DIR/sync-log-grep.sh"
 set +e
 bash -n "$PKG_DIR/wh-host/secrets-backup.sh"
 ec=$?
 set -e
 assert_eq "secrets_backup_syntax" "0" "$ec"
+set +e
+bash -n "$PKG_DIR/wh-host/secrets-restore.sh"
+ec=$?
+set -e
+assert_eq "secrets_restore_syntax" "0" "$ec"
+set +e
+bash -n "$PKG_DIR/wh-host/etc-secrets-backup.sh"
+ec=$?
+set -e
+assert_eq "etc_secrets_backup_syntax" "0" "$ec"
 assert_grep "setup_wh_host_secrets_cron" "infra_replica-secrets-backup" "$PKG_DIR/setup-wh-host.sh"
+assert_grep "setup_wh_host_etc_secrets_cron" "infra_replica-etc-secrets-backup" "$PKG_DIR/setup-wh-host.sh"
 assert_grep "secrets_backup_tar_T" "tar -C" "$PKG_DIR/wh-host/secrets-backup.sh"
+assert_grep "secrets_backup_incremental" "secrets.snar" "$PKG_DIR/wh-host/secrets-backup.sh"
+assert_grep "secrets_backup_tar_warn_ok" "tar_ec" "$PKG_DIR/wh-host/secrets-backup.sh"
+assert_grep "setup_wh_host_secrets_restore" "secrets-restore.sh" "$PKG_DIR/setup-wh-host.sh"
+assert_grep "etc_secrets_backup_tar_T" "tar -C /etc" "$PKG_DIR/wh-host/etc-secrets-backup.sh"
+assert_grep "env_wh_home_yandex_excl" "yandex-browser" "$PKG_DIR/.env.example"
+assert_grep "env_wh_etc_shadow_excl" "shadow" "$PKG_DIR/.env.example"
+assert_file "mount_hdd_script" "$PKG_DIR/files/usr/bin/mount-hdd.sh"
+assert_file "mount_hdd_init" "$PKG_DIR/files/etc/init.d/mount-hdd"
+set +e
+sh -n "$PKG_DIR/files/usr/bin/mount-hdd.sh"
+ec=$?
+set -e
+assert_eq "mount_hdd_syntax" "0" "$ec"
+assert_grep "mount_hdd_xfs_check" "xfs_repair -n" "$PKG_DIR/files/usr/bin/mount-hdd.sh"
+assert_grep "mount_hdd_mount_first" "log replay if dirty" "$PKG_DIR/files/usr/bin/mount-hdd.sh"
+assert_grep "install_mount_hdd" "mount-hdd" "$PKG_DIR/install-remote.sh"
+assert_grep "env_xfs_fsck" "xfs-fsck" "$PKG_DIR/.env.example"
 
-# smoke: tar from list into temp home
+# smoke: incremental tar + restore
 _sb_home=$TEST_TMP/sb_home
 mkdir -p "$_sb_home/.ssh" "$_sb_home/.config"
 printf 'secret-key\n' >"$_sb_home/.ssh/id_ed25519"
 printf '.ssh/id_ed25519\n' >"$_sb_home/.config/secrets-backup.list"
 HOME="$_sb_home" "$PKG_DIR/wh-host/secrets-backup.sh" >"$TEST_TMP/sb.out" 2>&1
-assert_file "secrets_backup_out" "$_sb_home/Backups/secrets/secrets.tar.gz"
-tar -tzf "$_sb_home/Backups/secrets/secrets.tar.gz" | grep -q 'id_ed25519'
+_l0=$(ls -1 "$_sb_home"/Backups/secrets/secrets-L0-*.tar.gz 2>/dev/null | head -1)
+assert_file "secrets_backup_l0" "$_l0"
+assert_file "secrets_backup_snar" "$_sb_home/Backups/secrets/secrets.snar"
+tar -tzf "$_l0" | grep -q 'id_ed25519'
 assert_eq "secrets_backup_tar_lists_key" "0" "$?"
+printf 'secret-key-v2\n' >"$_sb_home/.ssh/id_ed25519"
+HOME="$_sb_home" "$PKG_DIR/wh-host/secrets-backup.sh" >"$TEST_TMP/sb2.out" 2>&1
+_inc=$(ls -1 "$_sb_home"/Backups/secrets/secrets-inc-*.tar.gz 2>/dev/null | head -1)
+assert_file "secrets_backup_inc" "$_inc"
+mkdir -p "$_sb_home/etc_src"
+printf 'root-secret\n' >"$_sb_home/etc_src/shadow"
+tar -C "$_sb_home/etc_src" -czf "$_sb_home/Backups/secrets/etc-secrets.tar.gz" shadow
+HOME="$_sb_home" "$PKG_DIR/wh-host/secrets-restore.sh" \
+	"$_sb_home/Backups/secrets" "$_sb_home/restored" >"$TEST_TMP/sr.out" 2>&1
+assert_eq "secrets_restore_key" "secret-key-v2" "$(cat "$_sb_home/restored/.ssh/id_ed25519")"
+assert_eq "secrets_restore_etc" "root-secret" "$(cat "$_sb_home/restored/etc/shadow")"
 
 summary test_install

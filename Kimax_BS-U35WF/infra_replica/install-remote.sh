@@ -41,10 +41,17 @@ cp -a "$FILES/usr/bin/." "$R/usr/bin/"
 cp -a "$FILES/usr/lib/infra_replica/." "$R/usr/lib/infra_replica/"
 # drop retired wrappers if present from older installs
 rm -f "$R/usr/bin/sync-nfs" "$R/usr/bin/sync-wh"
-chmod 755 "$R/usr/bin/sync-job" "$R/usr/bin/imperial_march_hdd.sh" "$R/usr/bin/ssh-dog" "$R/usr/bin/nfs-watchdog.sh"
+chmod 755 "$R/usr/bin/sync-job" "$R/usr/bin/imperial_march_hdd.sh" "$R/usr/bin/ssh-dog" \
+	"$R/usr/bin/nfs-watchdog.sh" "$R/usr/bin/mount-hdd.sh"
 cp -a "$FILES/etc/init.d/ssh-dog" "$R/etc/init.d/ssh-dog"
 cp -a "$FILES/etc/init.d/nfs-watchdog" "$R/etc/init.d/nfs-watchdog"
-chmod 755 "$R/etc/init.d/ssh-dog" "$R/etc/init.d/nfs-watchdog"
+cp -a "$FILES/etc/init.d/mount-hdd" "$R/etc/init.d/mount-hdd"
+chmod 755 "$R/etc/init.d/ssh-dog" "$R/etc/init.d/nfs-watchdog" "$R/etc/init.d/mount-hdd"
+# staging rsync can preserve non-root uid from host
+if [ -z "$R" ]; then
+	chown root:root "$R/usr/bin/mount-hdd.sh" "$R/etc/init.d/mount-hdd" 2>/dev/null || \
+		chown root:root /usr/bin/mount-hdd.sh /etc/init.d/mount-hdd 2>/dev/null || true
+fi
 [ -f "$FILES/etc/init.d/nfsd" ] && cp -a "$FILES/etc/init.d/nfsd" "$R/etc/init.d/nfsd" && chmod 755 "$R/etc/init.d/nfsd"
 
 cp "$ENV_SRC" "$R/etc/infra_replica.env"
@@ -100,9 +107,14 @@ if [ -z "$R" ] && [ "${ENABLE_NFSD:-0}" = 1 ] && [ -x /etc/init.d/nfsd ]; then
 	/etc/init.d/nfsd enable 2>/dev/null || true
 	/etc/init.d/nfsd restart 2>/dev/null || true
 fi
+# USB HDD: always enable; start now so deploy remounts without reboot
+if [ -z "$R" ] && [ "${ENABLE_MOUNT_HDD:-1}" = 1 ] && [ -x /etc/init.d/mount-hdd ]; then
+	/etc/init.d/mount-hdd enable 2>/dev/null || true
+	/etc/init.d/mount-hdd start 2>/dev/null || /usr/bin/mount-hdd.sh || true
+fi
 
 echo "==> done"
 echo "    env: ${R}/etc/infra_replica.env"
-echo "    bins: sync-job ssh-dog nfs-watchdog.sh"
+echo "    bins: sync-job ssh-dog nfs-watchdog.sh mount-hdd.sh"
 [ -z "$R" ] && command -v rsync >/dev/null && rsync --version | head -1 || true
 ls -la "$R/usr/bin/sync"

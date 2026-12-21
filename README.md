@@ -60,6 +60,16 @@ Until that enroll succeeds, pick the Ubuntu-signed kernel from the GRUB menu (5 
 
 Hook template: `etc/kernel/postinst.d/zz-sign-mok`.
 
+## VirtualBox modules and Secure Boot
+
+Mainline kernels can leave lockdown at `[none]` and still set `module.sig_enforce`. Unsigned `vboxdrv` then fails with `Loading of unsigned module is rejected`. `vboxconfig` builds the modules and, on that lockdown state, skips signing. Sign them with the module MOK (`/var/lib/shim-signed/mok/MOK.der`), not `kernel.der`.
+
+```bash
+sudo ~/dotfiles/bin/sign-vbox-modules.sh
+```
+
+The script rebuilds the modules only when `/lib/modules/$(uname -r)/misc/vboxdrv.ko` is missing, signs any unsigned `vbox*.ko` with the kernel `CONFIG_MODULE_SIG_HASH` (sha512 here), and loads them. Re-run it after `vboxconfig`, a VirtualBox upgrade, or a kernel change. The module key is already enrolled on this machine; the script exits if it is not.
+
 ## `bin/tb-wakeup-off.sh`
 
 Stops **Thunderbolt / USB-C hotplug** from waking the laptop during suspend (common with docks like Dell **WD22TB4** on Intel Core Ultra TB ports).
