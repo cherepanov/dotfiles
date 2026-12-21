@@ -13,6 +13,7 @@ Personal configs and small system scripts.
 | `Kimax_BS-U35WF/` | OpenWrt full-backup script for Kimax BS-U35WF (+ README). |
 | `xiaomi_15c/` | Redmi 15C (`dew`) HyperOS post-flash setup skill + scripts (+ README). |
 | `etc/` | Templates installed under `/etc` by `bin/*` helpers. |
+| `patches/` | Diffs applied by `bin/` installers. |
 
 ## Lid close → suspend (COSMIC / dock)
 
@@ -69,6 +70,16 @@ sudo ~/dotfiles/bin/sign-vbox-modules.sh
 ```
 
 The script rebuilds the modules only when `/lib/modules/$(uname -r)/misc/vboxdrv.ko` is missing, signs any unsigned `vbox*.ko` with the kernel `CONFIG_MODULE_SIG_HASH` (sha512 here), and loads them. Re-run it after `vboxconfig`, a VirtualBox upgrade, or a kernel change. The module key is already enrolled on this machine; the script exits if it is not.
+
+## VTune drivers and Secure Boot
+
+`dpkg-reconfigure intel-oneapi-vtune` builds the sampling drivers with the default `gcc`. A mainline kernel built by `gcc-16` then fails with `unrecognized command-line option '-fdiagnostics-show-context=2'`. The same mainline kernels set `module.sig_enforce`, so the rebuilt `.ko` files also have to be signed with the module MOK (`/var/lib/shim-signed/mok/MOK.der`), not `kernel.der`.
+
+```bash
+sudo ~/dotfiles/bin/install-vtune-drivers.sh
+```
+
+The script reads the compiler from `/boot/config-$(uname -r)`, builds with that compiler, signs every VTune `.ko`, installs the `sep5` boot service, and points `/usr/local/sbin/sep5-load.sh` at the same compiler for later rebuilds. On this host the 7.3 and 7.4 headers already replaced `rdmsr_safe_on_cpu` with `rdmsrq_safe_on_cpu` and moved `irq_cpustat_t` counters into `counts[]`. The script patches VTune 2026.8 SoC Watch for those headers before the build (`patches/vtune/socwatch-msr-on-cpu.patch`, `patches/vtune/socwatch-irq-cpustat.patch`). If SoC Watch still fails, the incomplete `socwatch/drivers` directory is dropped so `sep5` can load. Re-run the script after a kernel change or a VTune package upgrade. If it adds you to group `vtune`, log out and back in before starting a collection.
 
 ## `bin/tb-wakeup-off.sh`
 

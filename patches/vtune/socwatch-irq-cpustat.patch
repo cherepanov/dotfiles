@@ -1,0 +1,38 @@
+--- a/sw_trace_notifier_provider.c
++++ b/sw_trace_notifier_provider.c
+@@ -756,25 +756,21 @@
+ 	BEGIN_LOCAL_IRQ_STATS_READ(stats);
+ 	{
+ #ifndef __arm__
+-		sum += stats->__nmi_count;
++		sum += stats->counts[IRQ_COUNT_NMI];
+ #if IS_ENABLED(CONFIG_X86_LOCAL_APIC)
+-		sum += stats->apic_timer_irqs;
+-		sum += stats->irq_spurious_count;
++		sum += stats->counts[IRQ_COUNT_APIC_TIMER];
++		sum += stats->counts[IRQ_COUNT_SPURIOUS];
++		sum += stats->counts[IRQ_COUNT_X86_PLATFORM_IPI];
++		sum += stats->counts[IRQ_COUNT_APIC_PERF];
++		sum += stats->counts[IRQ_COUNT_IRQ_WORK];
+ #endif
+-#if KERNEL_VERSION(2, 6, 34) <= LINUX_VERSION_CODE
+-		sum += stats->x86_platform_ipis;
+-#endif /* 2,6,34 */
+-		sum += stats->apic_perf_irqs;
+-#if KERNEL_VERSION(3, 5, 0) <= LINUX_VERSION_CODE
+-		sum += stats->apic_irq_work_irqs;
+-#endif /* 3,5,0 */
+ #ifdef CONFIG_SMP
+-		sum += stats->irq_call_count;
+-		sum += stats->irq_resched_count;
+-		sum += stats->irq_tlb_count;
++		sum += stats->counts[IRQ_COUNT_CALL_FUNCTION];
++		sum += stats->counts[IRQ_COUNT_RESCHEDULE];
+ #endif
++		sum += stats->counts[IRQ_COUNT_TLB];
+ #ifdef CONFIG_X86_THERMAL_VECTOR
+-		sum += stats->irq_thermal_count;
++		sum += stats->counts[IRQ_COUNT_THERMAL_APIC];
+ #endif
+ 
+ #else

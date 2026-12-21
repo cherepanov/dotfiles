@@ -1,0 +1,42 @@
+--- a/sw_ops_provider.c
++++ b/sw_ops_provider.c
+@@ -123,9 +123,21 @@
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+ 	#define sw_rdmsrq_safe rdmsrq_safe
+ 	#define sw_wrmsrq_safe wrmsrq_safe
++	#define sw_rdmsr_safe_on_cpu(cpu, msr, low, high)			\
++	({									\
++		u64 __val;							\
++		int __err = rdmsrq_safe_on_cpu((cpu), (msr), &__val);		\
++		*(low) = (u32)__val;						\
++		*(high) = (u32)(__val >> 32);					\
++		__err;								\
++	})
++	#define sw_wrmsr_safe_on_cpu(cpu, msr, low, high)			\
++		wrmsrq_safe_on_cpu((cpu), (msr), ((u64)(high) << 32) | (low))
+ #else
+ 	#define sw_rdmsrq_safe rdmsrl_safe
+ 	#define sw_wrmsrq_safe wrmsrl_safe
++	#define sw_rdmsr_safe_on_cpu rdmsr_safe_on_cpu
++	#define sw_wrmsr_safe_on_cpu wrmsr_safe_on_cpu
+ #endif
+ 
+ /*
+@@ -522,7 +534,7 @@
+ 	if (likely(cpu == RAW_CPU())) {
+ 		rdmsr_safe((unsigned long)address, &l, &h);
+ 	} else {
+-		if (rdmsr_safe_on_cpu(
++		if (sw_rdmsr_safe_on_cpu(
+ 			cpu, (unsigned long)address, &l, &h)) {
+ 			pw_pr_warn(
+ 				"Failed to read MSR address = 0x%llx\n",
+@@ -924,7 +936,7 @@
+ 		u32 l = write_value & 0xffffffff;
+ 		u32 h = (write_value >> 32) & 0xffffffff;
+ 
+-		wrmsr_safe_on_cpu(cpu, (u32)address, l, h);
++		sw_wrmsr_safe_on_cpu(cpu, (u32)address, l, h);
+ 	}
+ };
+ 
