@@ -116,6 +116,10 @@ sign_modules() {
 	done < <(present_modules)
 }
 
+module_loaded() {
+	[[ -d /sys/module/$1 ]]
+}
+
 load_modules() {
 	local name
 	for name in vboxdrv vboxnetflt vboxnetadp; do
@@ -123,7 +127,9 @@ load_modules() {
 		modprobe "$name"
 	done
 	[[ -f $MODDIR/vboxpci.ko ]] && modprobe vboxpci || true
-	lsmod | grep -q '^vboxdrv' || {
+	# sysfs, not `lsmod | grep -q`: grep -q exits on the first match and
+	# lsmod dies with SIGPIPE, so pipefail reports 141 after a real load.
+	module_loaded vboxdrv || {
 		echo "vboxdrv did not load. Check: journalctl -k -b | grep -i unsigned" >&2
 		exit 1
 	}
@@ -167,6 +173,12 @@ EOF
 	# A finished sign loop must return 0; a trailing `needs_sign && exit`
 	# leaves status 1 and `set -e` skips load_modules.
 	sign_modules
+
+	module_loaded "no-such-vbox-module-$$" && exit 1
+	# When vboxdrv is live, the loaded probe must succeed under pipefail.
+	if [[ -d /sys/module/vboxdrv ]]; then
+		module_loaded vboxdrv
+	fi
 	echo "self-check ok"
 }
 
