@@ -18,6 +18,7 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 | `osd/Makefile` | Patch, debug-test, and release-install a patched `cosmic-osd` |
 | `osd/patches/` | Diffs applied on `3d8f746` (`epoch-1.12.0`, matches the installed PPA build) |
 | `osd/config/show_keyboard_layout_osd` | User cosmic-config value that turns the layout-switch OSD off |
+| `osd/EVENTS.md` | Every `cosmic-osd` overlay, dialog, CLI command, and visibility key |
 
 ## Install on Ubuntu (like this machine)
 
@@ -87,18 +88,7 @@ printf 'true\n' > "${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicO
 
 The file is one RON bool. `false` hides that popup; delete the file or write `true` to show it again. The next popup of that kind re-reads the file. COSMIC Settings has no toggle for these keys.
 
-| Key | Turns off |
-|-----|-----------|
-| `show_keyboard_layout_osd` | layout switch |
-| `show_volume_osd` | speaker volume |
-| `show_source_volume_osd` | mic volume |
-| `show_brightness_osd` | display brightness |
-| `show_keyboard_brightness_osd` | keyboard backlight |
-| `show_airplane_mode_osd` | airplane mode |
-| `show_touchpad_osd` | touchpad toggle |
-| `show_display_toggle_osd` | laptop / external display |
-
-Identify-display numbers, polkit, and logout/restart/shutdown timers stay on.
+Full event list, including dialogs that stay on: [`osd/EVENTS.md`](osd/EVENTS.md).
 
 ## Optional: TPM login-keyring unlock
 
