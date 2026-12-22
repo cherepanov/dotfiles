@@ -1,18 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Commit that introduced the keyboard layout change OSD
-LAYOUT_OSD_COMMIT="aee6ee9a6858e3dc0e37261abe013a6b1efe5c7b"
+# Installed PPA build: cosmic-osd 1.12.0~3d8f746~s (epoch-1.12.0).
+COSMIC_OSD_REV="${COSMIC_OSD_REV:-3d8f746}"
 REPO_URL="https://github.com/pop-os/cosmic-osd.git"
 BUILD_DIR="/tmp/cosmic-osd-build"
 TARGET_BIN="/usr/bin/cosmic-osd"
 DIVERT_BIN="/usr/bin/cosmic-osd.ppa"
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+PATCH_DIR="$SCRIPT_DIR/patches"
 
 usage() {
     echo "Usage: $0 [install|revert]"
-    echo "  install  - Install build deps, build cosmic-osd without layout OSD, and replace binary"
+    echo "  install  - Build cosmic-osd with patches/, divert the PPA binary, install"
     echo "  revert   - Remove custom binary and restore the official PPA version"
     exit 1
+}
+
+apply_patches() {
+    local patch
+    shopt -s nullglob
+    for patch in "$PATCH_DIR"/*.patch; do
+        echo "    applying $(basename "$patch")"
+        git apply --whitespace=nowarn "$patch"
+    done
 }
 
 install_patched() {
@@ -31,17 +42,12 @@ install_patched() {
         source "$HOME/.cargo/env"
     fi
 
-    echo "==> 2. Cloning cosmic-osd and reverting layout OSD commit..."
+    echo "==> 2. Cloning cosmic-osd ${COSMIC_OSD_REV} and applying patches..."
     rm -rf "$BUILD_DIR"
     git clone "$REPO_URL" "$BUILD_DIR"
     cd "$BUILD_DIR"
-
-    # Match the installed PPA version tag if possible, otherwise use latest master
-    if ! git revert "$LAYOUT_OSD_COMMIT" --no-edit; then
-        echo "ERROR: Clean git revert failed due to upstream code changes."
-        echo "Check $BUILD_DIR to resolve conflicts manually, then re-run."
-        exit 1
-    fi
+    git checkout --detach "$COSMIC_OSD_REV"
+    apply_patches
 
     echo "==> 3. Compiling cosmic-osd (release mode, this may take a few minutes)..."
     POLKIT_AGENT_HELPER_1="/usr/libexec/polkit-agent-helper-1" cargo build --release
@@ -60,7 +66,7 @@ install_patched() {
     echo "==> 6. Cleaning up build directory..."
     rm -rf "$BUILD_DIR"
 
-    echo "Done! Keyboard layout OSD is disabled while volume/brightness/polkit remain active."
+    echo "Done! Patched cosmic-osd is installed. Volume/brightness/polkit stay active."
 }
 
 revert_ppa() {

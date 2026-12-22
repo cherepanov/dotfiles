@@ -14,6 +14,9 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 | `tpm-keyring-setup.sh` | Optional. Signed kernel + Secure Boot, then [tpm-keyring-unlock](https://github.com/dmitriitimoshenko/tpm-keyring-unlock) for fingerprint → login keyring |
 | `tpm-keyring-reseal.sh` | After Secure Boot / PCR 7 drift: probe unseal, then re-seal (see `tpm-keyring-unlock.md`) |
 | `tpm-keyring-unlock.md` | Guide for those scripts (not installed by `install.sh`) |
+| `osd/osd.sh` | Build and install a patched `cosmic-osd` (PPA binary diverted) |
+| `osd/Makefile` | Manual test loop: patch, debug build, run, pop the polkit dialog |
+| `osd/patches/` | Diffs applied on `3d8f746` (`epoch-1.12.0`, matches the installed PPA build) |
 
 ## Install on Ubuntu (like this machine)
 
@@ -42,6 +45,31 @@ Does **not** install lid-suspend, tb-wakeup, intel-lpmd, or TPM keyring unlock.
 ```
 
 Then: **COSMIC Settings → Desktop → Panel → Configure Panel Applets → add KDE Connect**. Conflicts with distro `kdeconnect` (same ports); the script removes that package if installed. Flatpak is preferred; source fallback needs `libxkbcommon-dev`, `libdbus-1-dev`, and a recent rustc (≥1.93).
+
+## Patched cosmic-osd
+
+`osd/osd.sh install` clones pop-os/cosmic-osd, checks out `3d8f746` (override with `COSMIC_OSD_REV`), applies every `osd/patches/*.patch`, builds, and replaces `/usr/bin/cosmic-osd` via `dpkg-divert`. Review the patches, then run it yourself. `osd/osd.sh revert` restores the PPA binary.
+
+```bash
+~/dotfiles/cosmic-de/osd/osd.sh install
+~/dotfiles/cosmic-de/osd/osd.sh revert
+```
+
+Manual test without installing:
+
+```bash
+cd ~/dotfiles/cosmic-de/osd
+make prepare && make build
+make run          # terminal 1
+make prompt       # terminal 2
+make restore
+```
+
+| Patch | Why |
+|-------|-----|
+| `fingerprint-polkit.patch` | Polkit dialog shows PAM finger prompts and match failures, and hides the password field until `pam_fprintd` finishes. Upstream stores those strings and never draws them, so the dialog looks password-only. |
+
+The old layout-OSD `git revert` of `aee6ee9` conflicts on this revision (`Cargo.lock`, `app.rs`, `osd_indicator.rs`). It is not applied.
 
 ## Optional: TPM login-keyring unlock
 
@@ -96,7 +124,8 @@ cp -a ~/dotfiles/cosmic-de/shortcuts/custom \
 5. **KDE Connect** Flatpak needs the panel applet added manually once; `sshfs` is required for Browse Device.
 6. **`intel-lpmd`** is optional system package docs only — no installer here.
 7. **TPM keyring unlock** needs Secure Boot and a signed kernel. Answering yes to the upstream "3 times" prompt removes fingerprint from `common-auth`. See `tpm-keyring-unlock.md`.
-7. **cosmic-switch-less** (Alt+Tab overlay) lives under `~/opt/cosmic-switch-less-*` + `~/.local/bin`; third-party binary, not vendored.
+8. **cosmic-switch-less** (Alt+Tab overlay) lives under `~/opt/cosmic-switch-less-*` + `~/.local/bin`; third-party binary, not vendored.
+9. **Patched cosmic-osd** pins `3d8f746`. A later PPA bump needs the fingerprint patch rebased. Layout-change OSD stays as upstream until a new patch exists.
 
 ## Dropped vs home
 
