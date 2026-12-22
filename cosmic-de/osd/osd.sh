@@ -5,15 +5,16 @@ set -euo pipefail
 COSMIC_OSD_REV="${COSMIC_OSD_REV:-3d8f746}"
 REPO_URL="https://github.com/pop-os/cosmic-osd.git"
 BUILD_DIR="/tmp/cosmic-osd-build"
-TARGET_BIN="/usr/bin/cosmic-osd"
-DIVERT_BIN="/usr/bin/cosmic-osd.ppa"
+TARGET_BIN="${HOME}/.local/bin/cosmic-osd"
+# TARGET_BIN="/usr/bin/cosmic-osd"
+# DIVERT_BIN="/usr/bin/cosmic-osd.ppa"
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 PATCH_DIR="$SCRIPT_DIR/patches"
 
 usage() {
     echo "Usage: $0 [install|revert]"
-    echo "  install  - Build cosmic-osd with patches/, divert the PPA binary, install"
-    echo "  revert   - Remove custom binary and restore the official PPA version"
+    echo "  install  - Build cosmic-osd with patches/ and install to ~/.local/bin"
+    echo "  revert   - Remove the ~/.local/bin override"
     exit 1
 }
 
@@ -53,21 +54,26 @@ install_patched() {
     POLKIT_AGENT_HELPER_1="/usr/libexec/polkit-agent-helper-1" cargo test --bin cosmic-osd
     POLKIT_AGENT_HELPER_1="/usr/libexec/polkit-agent-helper-1" cargo build --release
 
-    echo "==> 4. Diverting PPA binary and installing patched binary..."
+    echo "==> 4. Installing patched binary to ${TARGET_BIN}..."
     # dpkg-divert tells apt to unpack future PPA updates to cosmic-osd.ppa instead of overwriting ours
-    if ! dpkg-divert --list "$TARGET_BIN" | grep -q "$TARGET_BIN"; then
-        sudo dpkg-divert --add --rename --divert "$DIVERT_BIN" "$TARGET_BIN"
-    fi
+    # if ! dpkg-divert --list "$TARGET_BIN" | grep -q "$TARGET_BIN"; then
+    #     sudo dpkg-divert --add --rename --divert "$DIVERT_BIN" "$TARGET_BIN"
+    # fi
+    # sudo install -m 755 target/release/cosmic-osd "$TARGET_BIN"
+    mkdir -p "$(dirname "$TARGET_BIN")"
+    install -m 755 target/release/cosmic-osd "$TARGET_BIN"
 
-    sudo install -m 755 target/release/cosmic-osd "$TARGET_BIN"
-
-    echo "==> 5. Installing layout-OSD config if missing, then restarting cosmic-osd..."
+    echo "==> 5. Installing layout-OSD config if missing, then stopping cosmic-osd..."
     local osd_config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicOsd/v1"
     mkdir -p "$osd_config_dir"
     if [[ ! -e "$osd_config_dir/show_keyboard_layout_osd" ]]; then
         cp -a "$SCRIPT_DIR/config/show_keyboard_layout_osd" "$osd_config_dir/"
     fi
     killall cosmic-osd || true
+    sleep 1
+    if ! pgrep -x cosmic-osd >/dev/null; then
+        echo "cosmic-osd is not running; log out and back in so cosmic-session starts it"
+    fi
 
     echo "==> 6. Cleaning up build directory..."
     rm -rf "$BUILD_DIR"
@@ -76,18 +82,19 @@ install_patched() {
 }
 
 revert_ppa() {
-    echo "==> Reverting to PPA version of cosmic-osd..."
+    echo "==> Removing ~/.local/bin/cosmic-osd override..."
 
-    if dpkg-divert --list "$TARGET_BIN" | grep -q "$TARGET_BIN"; then
-        sudo rm -f "$TARGET_BIN"
-        sudo dpkg-divert --remove --rename --divert "$DIVERT_BIN" "$TARGET_BIN"
-    fi
+    rm -f "$TARGET_BIN"
 
-    sudo apt-get update
-    sudo apt-get install --reinstall -y cosmic-osd
+    # if dpkg-divert --list /usr/bin/cosmic-osd | grep -q /usr/bin/cosmic-osd; then
+    #     sudo rm -f /usr/bin/cosmic-osd
+    #     sudo dpkg-divert --remove --rename --divert /usr/bin/cosmic-osd.ppa /usr/bin/cosmic-osd
+    # fi
+    # sudo apt-get update
+    # sudo apt-get install --reinstall -y cosmic-osd
     killall cosmic-osd || true
 
-    echo "Done! Restored the official PPA version of cosmic-osd."
+    echo "Done! Session PATH falls back to /usr/bin/cosmic-osd."
 }
 
 case "${1:-}" in

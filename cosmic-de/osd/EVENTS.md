@@ -14,7 +14,7 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicOsd/v1/<key>
 
 Each file is one RON bool. A missing key stays shown. `false` hides that overlay. A present file that is not a RON bool hides that overlay and logs an error. The next event of that kind re-reads the file.
 
-COSMIC Settings has no page for these keys.
+Patched COSMIC Settings shows these keys under **Desktop → On-screen display**. That page is in `settings/patches/osd-visibility-settings.patch`.
 
 ## Overlay pills
 
@@ -78,3 +78,16 @@ Brightness, volume, layout, airplane, and keyboard backlight have no CLI. They a
 ## Not drawn by cosmic-osd
 
 Desktop notifications, the panel Input Sources label, the audio applet, and the on-screen keyboard are other processes. `cosmic-notifications` owns app notifications and Do Not Disturb.
+
+## When a new event appears
+
+Pin both packages to the commits that match the installed PPA (`cosmic-osd` and `cosmic-settings`). Rebase `osd/patches/` and `settings/patches/`. The osd `Params::visibility_key` match and the Settings `Overlay` matches fail to compile if a case is missing.
+
+Then classify the surface:
+
+1. **Overlay pill.** Give it a `show_*_osd` key. In osd, map the new `Params` variant, or reuse a key when two variants are the same event (coarse and exact brightness share `show_brightness_osd`). Route the pill through `create_indicator`. Extend `visibility_keys_cover_toggleable_osds`. In Settings, add an `Overlay` variant, key, label, `ALL` entry, English ftl string, and extend `overlay_keys_cover_toggleable_osds`. Add a row to the overlay table above.
+2. **Dialog, identify numbers, or polkit.** Leave it always-on. Add a row to the always-on table. Do not add a Settings toggle.
+
+Run `make test` in `osd/` and `settings/`, then rebuild and reinstall both binaries. A missing key still means shown, so an overlay that lands before its Settings toggle stays visible.
+
+If upstream Settings later grows its own OSD page, drop the Settings patch.

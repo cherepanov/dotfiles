@@ -1,0 +1,406 @@
+Add a Desktop → On-screen display page that writes com.system76.CosmicOsd
+visibility keys. Toggles match patched cosmic-osd: a missing key stays on,
+false hides that overlay. Identify numbers, polkit, and power/headphone
+dialogs stay always-on and have no toggle.
+
+Applies to pop-os/cosmic-settings 33991c1 (epoch-1.12.0 / installed PPA build).
+
+diff --git a/cosmic-settings/src/app.rs b/cosmic-settings/src/app.rs
+index 5bf97b8..e79a30d 100644
+--- a/cosmic-settings/src/app.rs
++++ b/cosmic-settings/src/app.rs
+@@ -507,6 +507,12 @@ impl cosmic::Application for SettingsApp {
+                     }
+                 }
+ 
++                crate::pages::Message::OnScreenDisplay(message) => {
++                    if let Some(page) = self.pages.page_mut::<desktop::on_screen_display::Page>() {
++                        return page.update(message).map(Into::into);
++                    }
++                }
++
+                 #[cfg(feature = "page-workspaces")]
+                 crate::pages::Message::DesktopWorkspaces(message) => {
+                     page::update!(self.pages, message, desktop::workspaces::Page);
+diff --git a/cosmic-settings/src/pages/desktop/mod.rs b/cosmic-settings/src/pages/desktop/mod.rs
+index 0f7282f..e19e66c 100644
+--- a/cosmic-settings/src/pages/desktop/mod.rs
++++ b/cosmic-settings/src/pages/desktop/mod.rs
+@@ -4,6 +4,7 @@
+ pub mod appearance;
+ #[cfg(feature = "wayland")]
+ pub mod dock;
++pub mod on_screen_display;
+ #[cfg(feature = "wayland")]
+ pub mod panel;
+ pub mod wallpaper;
+@@ -37,6 +38,7 @@ impl page::AutoBind<crate::pages::Message> for Page {
+     ) -> page::Insert<crate::pages::Message> {
+         page = page.sub_page::<wallpaper::Page>();
+         page = page.sub_page::<appearance::Page>();
++        page = page.sub_page::<on_screen_display::Page>();
+ 
+         #[cfg(feature = "wayland")]
+         {
+diff --git a/cosmic-settings/src/pages/desktop/on_screen_display.rs b/cosmic-settings/src/pages/desktop/on_screen_display.rs
+new file mode 100644
+index 0000000..24f2f80
+--- /dev/null
++++ b/cosmic-settings/src/pages/desktop/on_screen_display.rs
+@@ -0,0 +1,320 @@
++// Copyright 2023 System76 <info@system76.com>
++// SPDX-License-Identifier: GPL-3.0-only
++
++use cosmic::Element;
++use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
++use cosmic::widget::settings;
++use cosmic_settings_page::{self as page, Section, section};
++use slab::Slab;
++use slotmap::SlotMap;
++use tracing::error;
++
++const OSD_CONFIG: &str = "com.system76.CosmicOsd";
++const OSD_CONFIG_VERSION: u64 = 1;
++
++/// Overlay pills that patched `cosmic-osd` can hide. Dialogs and identify
++/// numbers stay always-on and have no toggle here.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum Overlay {
++    KeyboardLayout,
++    Volume,
++    SourceVolume,
++    Brightness,
++    KeyboardBrightness,
++    AirplaneMode,
++    Touchpad,
++    DisplayToggle,
++}
++
++impl Overlay {
++    pub const ALL: [Self; 8] = [
++        Self::KeyboardLayout,
++        Self::Volume,
++        Self::SourceVolume,
++        Self::Brightness,
++        Self::KeyboardBrightness,
++        Self::AirplaneMode,
++        Self::Touchpad,
++        Self::DisplayToggle,
++    ];
++
++    pub const fn key(self) -> &'static str {
++        match self {
++            Self::KeyboardLayout => "show_keyboard_layout_osd",
++            Self::Volume => "show_volume_osd",
++            Self::SourceVolume => "show_source_volume_osd",
++            Self::Brightness => "show_brightness_osd",
++            Self::KeyboardBrightness => "show_keyboard_brightness_osd",
++            Self::AirplaneMode => "show_airplane_mode_osd",
++            Self::Touchpad => "show_touchpad_osd",
++            Self::DisplayToggle => "show_display_toggle_osd",
++        }
++    }
++
++    fn label(self) -> String {
++        match self {
++            Self::KeyboardLayout => fl!("on-screen-display", "keyboard-layout"),
++            Self::Volume => fl!("on-screen-display", "volume"),
++            Self::SourceVolume => fl!("on-screen-display", "source-volume"),
++            Self::Brightness => fl!("on-screen-display", "brightness"),
++            Self::KeyboardBrightness => fl!("on-screen-display", "keyboard-brightness"),
++            Self::AirplaneMode => fl!("on-screen-display", "airplane-mode"),
++            Self::Touchpad => fl!("on-screen-display", "touchpad"),
++            Self::DisplayToggle => fl!("on-screen-display", "display-toggle"),
++        }
++    }
++
++    fn slot(self) -> usize {
++        Self::ALL
++            .iter()
++            .position(|&overlay| overlay == self)
++            .expect("overlay is listed in Overlay::ALL")
++    }
++}
++
++#[derive(Clone, Copy, Debug)]
++pub enum Message {
++    Set(Overlay, bool),
++}
++
++pub struct Page {
++    config: cosmic_config::Config,
++    shown: [bool; Overlay::ALL.len()],
++}
++
++impl Default for Page {
++    fn default() -> Self {
++        Self::with_config(
++            cosmic_config::Config::new(OSD_CONFIG, OSD_CONFIG_VERSION)
++                .expect("com.system76.CosmicOsd config"),
++        )
++    }
++}
++
++impl page::Page<crate::pages::Message> for Page {
++    fn content(
++        &self,
++        sections: &mut SlotMap<section::Entity, Section<crate::pages::Message>>,
++    ) -> Option<page::Content> {
++        Some(vec![sections.insert(overlays())])
++    }
++
++    fn info(&self) -> page::Info {
++        page::Info::new("on-screen-display", "video-display-symbolic")
++            .title(fl!("on-screen-display"))
++            .description(fl!("on-screen-display", "description"))
++    }
++
++    fn on_enter(&mut self) -> cosmic::Task<crate::pages::Message> {
++        self.reload();
++        cosmic::Task::none()
++    }
++}
++
++impl page::AutoBind<crate::pages::Message> for Page {}
++
++impl Page {
++    fn with_config(config: cosmic_config::Config) -> Self {
++        let mut page = Self {
++            config,
++            shown: [true; Overlay::ALL.len()],
++        };
++        page.reload();
++        page
++    }
++
++    fn reload(&mut self) {
++        for overlay in Overlay::ALL {
++            self.shown[overlay.slot()] = shown(&self.config, overlay.key());
++        }
++    }
++
++    fn shown(&self, overlay: Overlay) -> bool {
++        self.shown[overlay.slot()]
++    }
++
++    pub fn update(&mut self, message: Message) -> cosmic::iced::Task<crate::app::Message> {
++        match message {
++            Message::Set(overlay, value) => {
++                if let Err(err) = self.config.set(overlay.key(), value) {
++                    error!(?err, "Failed to set config '{}'", overlay.key());
++                }
++                self.reload();
++            }
++        }
++        cosmic::iced::Task::none()
++    }
++}
++
++/// Same rule as patched cosmic-osd: missing key stays shown; a present key
++/// that is not a RON bool hides that overlay.
++fn shown(config: &cosmic_config::Config, key: &str) -> bool {
++    match config.get::<bool>(key) {
++        Ok(value) => value,
++        Err(why) if !why.is_err() => true,
++        Err(why) => {
++            error!(?why, "invalid cosmic-osd key {key}");
++            false
++        }
++    }
++}
++
++fn overlays() -> Section<crate::pages::Message> {
++    let mut descriptions = Slab::new();
++    for overlay in Overlay::ALL {
++        descriptions.insert(overlay.label());
++    }
++
++    Section::default()
++        .title(fl!("on-screen-display"))
++        .descriptions(descriptions)
++        .view::<Page>(move |_binder, page, section| {
++            let mut list = settings::section().title(&section.title);
++            for overlay in Overlay::ALL {
++                let label = &section.descriptions[overlay.slot()];
++                list = list.add(
++                    settings::item::builder(label).toggler(page.shown(overlay), move |value| {
++                        Message::Set(overlay, value)
++                    }),
++                );
++            }
++            Element::from(list).map(crate::pages::Message::OnScreenDisplay)
++        })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::fs;
++    use std::os::unix::fs::PermissionsExt;
++    use std::path::PathBuf;
++    use std::sync::atomic::{AtomicU64, Ordering};
++
++    static NEXT: AtomicU64 = AtomicU64::new(0);
++
++    fn temp_home() -> PathBuf {
++        let dir = std::env::temp_dir().join(format!(
++            "cosmic-settings-osd-{}-{}",
++            std::process::id(),
++            NEXT.fetch_add(1, Ordering::Relaxed)
++        ));
++        let _ = fs::remove_dir_all(&dir);
++        fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn osd_config_at(config_home: &std::path::Path) -> cosmic_config::Config {
++        cosmic_config::Config::with_custom_path(
++            OSD_CONFIG,
++            OSD_CONFIG_VERSION,
++            config_home.to_path_buf(),
++        )
++        .expect("custom cosmic-osd config")
++    }
++
++    fn page_at(config_home: &std::path::Path) -> Page {
++        Page::with_config(osd_config_at(config_home))
++    }
++
++    fn write_key(config: &cosmic_config::Config, key: &str, value: &str) {
++        let path = config.user_path().expect("user config path").join(key);
++        fs::write(path, value).unwrap();
++    }
++
++    fn key_text(config: &cosmic_config::Config, key: &str) -> String {
++        let path = config.user_path().expect("user config path").join(key);
++        fs::read_to_string(path).unwrap()
++    }
++
++    #[test]
++    fn overlay_keys_cover_toggleable_osds() {
++        let keys: Vec<_> = Overlay::ALL.into_iter().map(Overlay::key).collect();
++        assert_eq!(
++            keys,
++            [
++                "show_keyboard_layout_osd",
++                "show_volume_osd",
++                "show_source_volume_osd",
++                "show_brightness_osd",
++                "show_keyboard_brightness_osd",
++                "show_airplane_mode_osd",
++                "show_touchpad_osd",
++                "show_display_toggle_osd",
++            ]
++        );
++        for overlay in Overlay::ALL {
++            assert_eq!(Overlay::ALL[overlay.slot()], overlay);
++        }
++    }
++
++    #[test]
++    fn missing_key_defaults_to_shown() {
++        let home = temp_home();
++        let config = osd_config_at(&home);
++        assert!(shown(&config, Overlay::KeyboardLayout.key()));
++        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn false_and_invalid_hide() {
++        let home = temp_home();
++        let config = osd_config_at(&home);
++        write_key(&config, Overlay::KeyboardLayout.key(), "false\n");
++        write_key(&config, Overlay::Volume.key(), "False\n");
++        write_key(&config, Overlay::Brightness.key(), "true\n");
++        assert!(!shown(&config, Overlay::KeyboardLayout.key()));
++        assert!(!shown(&config, Overlay::Volume.key()));
++        assert!(shown(&config, Overlay::Brightness.key()));
++        assert!(shown(&config, Overlay::Touchpad.key()));
++        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn toggle_writes_key_and_reloads() {
++        let home = temp_home();
++        let mut page = page_at(&home);
++        assert!(page.shown(Overlay::Volume));
++        let _ = page.update(Message::Set(Overlay::Volume, false));
++        assert!(!page.shown(Overlay::Volume));
++        assert!(!shown(&page.config, Overlay::Volume.key()));
++        assert_eq!(
++            key_text(&page.config, Overlay::Volume.key()).trim(),
++            "false"
++        );
++        let _ = page.update(Message::Set(Overlay::Volume, true));
++        assert!(page.shown(Overlay::Volume));
++        assert_eq!(key_text(&page.config, Overlay::Volume.key()).trim(), "true");
++        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn failed_write_keeps_previous_shown() {
++        let home = temp_home();
++        let mut page = page_at(&home);
++        let dir = page
++            .config
++            .user_path()
++            .expect("user config path")
++            .to_path_buf();
++        let original = fs::metadata(&dir).unwrap().permissions();
++        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
++        let _ = page.update(Message::Set(Overlay::KeyboardLayout, false));
++        fs::set_permissions(&dir, original).unwrap();
++        assert!(page.shown(Overlay::KeyboardLayout));
++        assert!(shown(&page.config, Overlay::KeyboardLayout.key()));
++        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn overlay_labels_are_searchable() {
++        let section = overlays();
++        assert_eq!(section.descriptions.len(), Overlay::ALL.len());
++        for overlay in Overlay::ALL {
++            let label = overlay.label();
++            assert!(
++                section.descriptions.iter().any(|(_, text)| text == &label),
++                "missing search text for {label}"
++            );
++        }
++    }
++}
+diff --git a/cosmic-settings/src/pages/mod.rs b/cosmic-settings/src/pages/mod.rs
+index 0df7d58..e100b6e 100644
+--- a/cosmic-settings/src/pages/mod.rs
++++ b/cosmic-settings/src/pages/mod.rs
+@@ -51,6 +51,7 @@ pub enum Message {
+     DefaultApps(applications::default_apps::Message),
+     Desktop(desktop::Message),
+     DesktopWallpaper(desktop::wallpaper::Message),
++    OnScreenDisplay(desktop::on_screen_display::Message),
+     #[cfg(feature = "page-workspaces")]
+     DesktopWorkspaces(desktop::workspaces::Message),
+     #[cfg(feature = "page-display")]
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 59f94c5..4d2c421 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -470,6 +470,19 @@ interface-font = System font
+ monospace-font = Monospace font
+ shadow-and-corners = Window shadow and corners
+ 
++## Desktop: On-screen display
++
++on-screen-display = On-screen display
++    .description = Overlay popups for layout, volume, brightness, and similar events
++    .keyboard-layout = Keyboard layout
++    .volume = Speaker volume
++    .source-volume = Microphone volume
++    .brightness = Display brightness
++    .keyboard-brightness = Keyboard backlight
++    .airplane-mode = Airplane mode
++    .touchpad = Touchpad
++    .display-toggle = Display toggle
++
+ ## Desktop: Notifications
+ 
+ notifications = Notifications

@@ -9,7 +9,7 @@ Personal configs and small system scripts.
 | `bin/` | Installers and standalone scripts. |
 | `bash/` | Interactive `bashrc` (+ README; not auto-installed). |
 | `mpv/` | `mpv` player config (+ README; not auto-installed). |
-| `cosmic-de/` | Ubuntu COSMIC install + shortcuts import (+ README; lid/tb stay in `bin/`/`etc/`; optional TPM keyring guide; patched `cosmic-osd` under `osd/`, event list in `osd/EVENTS.md`). |
+| `cosmic-de/` | Ubuntu COSMIC install + shortcuts import (+ README; lid/tb stay in `bin/`/`etc/`; optional TPM keyring guide; patched `cosmic-osd` under `osd/`, event list in `osd/EVENTS.md`; patched `cosmic-settings` under `settings/`). |
 | `Kimax_BS-U35WF/` | OpenWrt full-backup script for Kimax BS-U35WF (+ README). |
 | `xiaomi_15c/` | Redmi 15C (`dew`) HyperOS post-flash setup skill + scripts (+ README). |
 | `etc/` | Templates installed under `/etc` by `bin/*` helpers. |
