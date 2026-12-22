@@ -15,12 +15,13 @@ HELPER := /usr/libexec/polkit-agent-helper-1
 TARGET_BIN := /usr/bin/cosmic-osd
 DIVERT_BIN := /usr/bin/cosmic-osd.ppa
 
-.PHONY: help prepare build release run prompt install restore clean
+.PHONY: help prepare build release test test-bin run prompt install restore clean
 
 help:
 	@echo "make prepare  - clone $(COSMIC_OSD_REV) into build/ and apply patches/"
 	@echo "make build    - debug build of the patched tree"
 	@echo "make release  - release build of the patched tree"
+	@echo "make test     - run patched cosmic-osd unit tests"
 	@echo "make run      - stop session cosmic-osd and run the debug binary"
 	@echo "make prompt   - pkexec /bin/true  (needs the test OSD running)"
 	@echo "make install  - build release binary and install it to $(TARGET_BIN)"
@@ -37,9 +38,17 @@ prepare:
 
 build: prepare
 	cd "$(BUILD_DIR)" && POLKIT_AGENT_HELPER_1="$(HELPER)" cargo build
+	$(MAKE) test-bin
 
 release: prepare
+	$(MAKE) test-bin
 	cd "$(BUILD_DIR)" && POLKIT_AGENT_HELPER_1="$(HELPER)" cargo build --release
+
+test: prepare
+	$(MAKE) test-bin
+
+test-bin:
+	cd "$(BUILD_DIR)" && POLKIT_AGENT_HELPER_1="$(HELPER)" cargo test --bin cosmic-osd
 
 run: build
 	-killall -q cosmic-osd
@@ -54,6 +63,11 @@ install: release
 		sudo dpkg-divert --add --rename --divert "$(DIVERT_BIN)" "$(TARGET_BIN)"; \
 	fi
 	sudo install -m 755 "$(BUILD_DIR)/target/release/cosmic-osd" "$(TARGET_BIN)"
+	@mkdir -p "$${XDG_CONFIG_HOME:-$$HOME/.config}/cosmic/com.system76.CosmicOsd/v1"
+	@if [ ! -e "$${XDG_CONFIG_HOME:-$$HOME/.config}/cosmic/com.system76.CosmicOsd/v1/show_keyboard_layout_osd" ]; then \
+		cp -a "$(OSD_DIR)/config/show_keyboard_layout_osd" \
+			"$${XDG_CONFIG_HOME:-$$HOME/.config}/cosmic/com.system76.CosmicOsd/v1/"; \
+	fi
 	-killall -q cosmic-osd
 	@echo "installed release cosmic-osd to $(TARGET_BIN)"
 

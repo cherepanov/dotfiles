@@ -50,6 +50,7 @@ install_patched() {
     apply_patches
 
     echo "==> 3. Compiling cosmic-osd (release mode, this may take a few minutes)..."
+    POLKIT_AGENT_HELPER_1="/usr/libexec/polkit-agent-helper-1" cargo test --bin cosmic-osd
     POLKIT_AGENT_HELPER_1="/usr/libexec/polkit-agent-helper-1" cargo build --release
 
     echo "==> 4. Diverting PPA binary and installing patched binary..."
@@ -60,13 +61,18 @@ install_patched() {
 
     sudo install -m 755 target/release/cosmic-osd "$TARGET_BIN"
 
-    echo "==> 5. Restarting cosmic-osd..."
+    echo "==> 5. Installing layout-OSD config if missing, then restarting cosmic-osd..."
+    local osd_config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicOsd/v1"
+    mkdir -p "$osd_config_dir"
+    if [[ ! -e "$osd_config_dir/show_keyboard_layout_osd" ]]; then
+        cp -a "$SCRIPT_DIR/config/show_keyboard_layout_osd" "$osd_config_dir/"
+    fi
     killall cosmic-osd || true
 
     echo "==> 6. Cleaning up build directory..."
     rm -rf "$BUILD_DIR"
 
-    echo "Done! Patched cosmic-osd is installed. Volume/brightness/polkit stay active."
+    echo "Done! Patched cosmic-osd is installed. OSD popups stay on until a com.system76.CosmicOsd key is false."
 }
 
 revert_ppa() {

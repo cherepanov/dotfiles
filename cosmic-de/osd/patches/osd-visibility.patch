@@ -1,0 +1,241 @@
+Let cosmic-osd skip individual overlay popups from cosmic-config.
+
+Keys live under com.system76.CosmicOsd v1. A missing key stays shown, so
+stock behavior is unchanged until a key is set. A present key that is not
+a RON bool hides that OSD. Identify-display numbers, polkit, and
+logout/restart/shutdown timers are not gated.
+
+Applies to pop-os/cosmic-osd 3d8f746 (epoch-1.12.0 / installed PPA build).
+
+diff --git a/src/components/app.rs b/src/components/app.rs
+index 9a02518..4fcf0a6 100644
+--- a/src/components/app.rs
++++ b/src/components/app.rs
+@@ -295,6 +295,9 @@ impl App {
+     }
+ 
+     fn create_indicator(&mut self, params: osd_indicator::Params) -> cosmic::app::Task<Msg> {
++        if !params.enabled() {
++            return Task::none();
++        }
+         if let Some((_id, state)) = &mut self.indicator {
+             state
+                 .replace_params(params)
+@@ -966,23 +969,11 @@ impl cosmic::Application for App {
+                 self.create_indicator(osd_indicator::Params::TouchpadEnabled(enabled))
+             }
+             Msg::Display(enabled) => {
+-                let mut cmds = Vec::new();
+-
+                 let Some(enabled) = enabled else {
+                     log::warn!("Display event received with None value");
+                     return Task::none();
+                 };
+-                let id = SurfaceId::unique();
+-                let (state, cmd) = osd_indicator::State::new(
+-                    id,
+-                    osd_indicator::Params::DisplayToggle(enabled),
+-                    self.margin,
+-                );
+-                if let Some(old) = self.indicator.replace((id, state)) {
+-                    cmds.push(destroy_layer_surface(old.0));
+-                }
+-                cmds.push(cmd);
+-                iced::Task::batch(cmds)
++                self.create_indicator(osd_indicator::Params::DisplayToggle(enabled))
+             }
+             Msg::OutputInfo(output, name) => {
+                 if self.wayland_connection.is_none() {
+diff --git a/src/components/osd_indicator.rs b/src/components/osd_indicator.rs
+index 47a9233..bc0d562 100644
+--- a/src/components/osd_indicator.rs
++++ b/src/components/osd_indicator.rs
+@@ -37,6 +37,27 @@ pub enum Params {
+ }
+ 
+ impl Params {
++    fn visibility_key(&self) -> Option<&'static str> {
++        match self {
++            Self::DisplayBrightness(_) | Self::DisplayBrightnessExact(_) => {
++                Some("show_brightness_osd")
++            }
++            Self::DisplayToggle(_) => Some("show_display_toggle_osd"),
++            Self::DisplayNumber(_) => None,
++            Self::KeyboardBrightness(_) => Some("show_keyboard_brightness_osd"),
++            Self::KeyboardLayout(_) => Some("show_keyboard_layout_osd"),
++            Self::SinkVolume(_) => Some("show_volume_osd"),
++            Self::SourceVolume(_) => Some("show_source_volume_osd"),
++            Self::AirplaneMode(_) => Some("show_airplane_mode_osd"),
++            Self::TouchpadEnabled(_) => Some("show_touchpad_osd"),
++        }
++    }
++
++    /// Identify-display numbers have no visibility key and stay shown.
++    pub fn enabled(&self) -> bool {
++        self.visibility_key().is_none_or(config::osd_enabled)
++    }
++
+     fn icon_name(&self) -> &'static str {
+         match self {
+             Self::DisplayBrightness(_) | Self::DisplayBrightnessExact(_) => {
+@@ -457,3 +478,55 @@ impl State {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use cosmic_comp_config::input::TouchpadOverride;
++
++    #[test]
++    fn visibility_keys_cover_toggleable_osds() {
++        assert_eq!(
++            Params::KeyboardLayout("English (US)".into()).visibility_key(),
++            Some("show_keyboard_layout_osd")
++        );
++        assert_eq!(
++            Params::DisplayBrightness(1.0).visibility_key(),
++            Some("show_brightness_osd")
++        );
++        assert_eq!(
++            Params::DisplayBrightnessExact(0.5).visibility_key(),
++            Some("show_brightness_osd")
++        );
++        assert_eq!(
++            Params::DisplayToggle(DisplayMode::All).visibility_key(),
++            Some("show_display_toggle_osd")
++        );
++        assert_eq!(Params::DisplayNumber(1).visibility_key(), None);
++        assert_eq!(
++            Params::KeyboardBrightness(0.4).visibility_key(),
++            Some("show_keyboard_brightness_osd")
++        );
++        assert_eq!(
++            Params::AirplaneMode(true).visibility_key(),
++            Some("show_airplane_mode_osd")
++        );
++        assert_eq!(
++            Params::TouchpadEnabled(TouchpadOverride::None).visibility_key(),
++            Some("show_touchpad_osd")
++        );
++        let volume = NodeVolume {
++            volume: 10,
++            mute: false,
++        };
++        assert_eq!(
++            Params::SinkVolume(volume).visibility_key(),
++            Some("show_volume_osd")
++        );
++        assert_eq!(
++            Params::SourceVolume(volume).visibility_key(),
++            Some("show_source_volume_osd")
++        );
++        assert!(Params::DisplayNumber(1).enabled());
++    }
++}
+diff --git a/src/config.rs b/src/config.rs
+index 6bee242..1a3f58d 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -1,8 +1,12 @@
+ use cosmic_config::{Config, ConfigGet};
++#[cfg(test)]
++use std::path::Path;
+ 
+ const AUDIO_CONFIG: &str = "com.system76.CosmicAudio";
+ const AMPLIFICATION_SINK: &str = "amplification_sink";
+ const AMPLIFICATION_SOURCE: &str = "amplification_source";
++const OSD_CONFIG: &str = "com.system76.CosmicOsd";
++const OSD_CONFIG_VERSION: u64 = 1;
+ 
+ pub fn amplification_sink() -> bool {
+     Config::new(AUDIO_CONFIG, 1)
+@@ -17,3 +21,87 @@ pub fn amplification_source() -> bool {
+         .and_then(|config| config.get::<bool>(AMPLIFICATION_SOURCE).ok())
+         .unwrap_or(false)
+ }
++
++/// Missing keys default to shown, matching upstream OSD behavior.
++/// A present but unreadable key hides that OSD so a bad edit is obvious.
++pub fn osd_enabled(key: &str) -> bool {
++    match Config::new(OSD_CONFIG, OSD_CONFIG_VERSION) {
++        Ok(config) => osd_enabled_in(&config, key),
++        Err(why) => {
++            log::error!("cosmic-osd config: {why}");
++            true
++        }
++    }
++}
++
++fn osd_enabled_in(config: &Config, key: &str) -> bool {
++    match config.get::<bool>(key) {
++        Ok(value) => value,
++        Err(why) if !why.is_err() => true,
++        Err(why) => {
++            log::error!("invalid cosmic-osd key {key}: {why}");
++            false
++        }
++    }
++}
++
++#[cfg(test)]
++fn osd_config_at(config_home: &Path) -> Config {
++    Config::with_custom_path(OSD_CONFIG, OSD_CONFIG_VERSION, config_home.to_path_buf())
++        .expect("custom cosmic-osd config")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::fs;
++    use std::path::PathBuf;
++    use std::sync::atomic::{AtomicU64, Ordering};
++
++    static NEXT: AtomicU64 = AtomicU64::new(0);
++
++    fn temp_home() -> PathBuf {
++        let dir = std::env::temp_dir().join(format!(
++            "cosmic-osd-config-{}-{}",
++            std::process::id(),
++            NEXT.fetch_add(1, Ordering::Relaxed)
++        ));
++        let _ = fs::remove_dir_all(&dir);
++        fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn write_key(config: &Config, key: &str, value: &str) {
++        let path = config.user_path().expect("user config path").join(key);
++        fs::write(path, value).unwrap();
++    }
++
++    #[test]
++    fn missing_key_defaults_to_shown() {
++        let home = temp_home();
++        let config = osd_config_at(&home);
++        assert!(osd_enabled_in(&config, "show_keyboard_layout_osd"));
++        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn false_hides_only_that_key() {
++        let home = temp_home();
++        let config = osd_config_at(&home);
++        write_key(&config, "show_keyboard_layout_osd", "false\n");
++        write_key(&config, "show_volume_osd", "true\n");
++        assert!(!osd_enabled_in(&config, "show_keyboard_layout_osd"));
++        assert!(osd_enabled_in(&config, "show_volume_osd"));
++        assert!(osd_enabled_in(&config, "show_brightness_osd"));
++        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn invalid_key_hides_osd() {
++        let home = temp_home();
++        let config = osd_config_at(&home);
++        write_key(&config, "show_keyboard_layout_osd", "False\n");
++        assert!(!osd_enabled_in(&config, "show_keyboard_layout_osd"));
++        let _ = fs::remove_dir_all(home);
++    }
++}
