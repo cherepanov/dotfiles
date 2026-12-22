@@ -15,7 +15,7 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 | `tpm-keyring-reseal.sh` | After Secure Boot / PCR 7 drift: probe unseal, then re-seal (see `tpm-keyring-unlock.md`) |
 | `tpm-keyring-unlock.md` | Guide for those scripts (not installed by `install.sh`) |
 | `osd/osd.sh` | Build and install a patched `cosmic-osd` (PPA binary diverted) |
-| `osd/Makefile` | Manual test loop: patch, debug build, run, pop the polkit dialog |
+| `osd/Makefile` | Patch, debug-test, and release-install a patched `cosmic-osd` |
 | `osd/patches/` | Diffs applied on `3d8f746` (`epoch-1.12.0`, matches the installed PPA build) |
 
 ## Install on Ubuntu (like this machine)
@@ -65,9 +65,16 @@ make prompt       # terminal 2
 make restore
 ```
 
+Release install of the patched binary:
+
+```bash
+cd ~/dotfiles/cosmic-de/osd
+make install
+```
+
 | Patch | Why |
 |-------|-----|
-| `fingerprint-polkit.patch` | Polkit dialog shows PAM finger prompts and match failures, and hides the password field until `pam_fprintd` finishes. Upstream stores those strings and never draws them, so the dialog looks password-only. |
+| `fingerprint-polkit.patch` | Polkit dialog shows PAM finger prompts and match failures, and hides the password field until `pam_fprintd` finishes. The finger message and the password field share one slot, so the dialog height stays put. Upstream stores those strings and never draws them, so the dialog looks password-only. |
 
 The old layout-OSD `git revert` of `aee6ee9` conflicts on this revision (`Cargo.lock`, `app.rs`, `osd_indicator.rs`). It is not applied.
 

@@ -5,11 +5,13 @@ but view() never rendered that field. Keep info and error separate so a
 failed match stays visible after pam_fprintd immediately re-arms the reader.
 Hide the password field until PAM asks for a password, matching the lock
 screen: the finger prompt is the only control while the reader is armed.
+Keep one slot the height of the password field for either the finger
+message or the input, so the dialog does not resize when that text appears.
 
 Applies to pop-os/cosmic-osd 3d8f746 (epoch-1.12.0 / installed PPA build).
 
 diff --git a/src/components/polkit_dialog.rs b/src/components/polkit_dialog.rs
-index a91144f..97b9f41 100644
+index a91144f..075e094 100644
 --- a/src/components/polkit_dialog.rs
 +++ b/src/components/polkit_dialog.rs
 @@ -50,8 +50,10 @@ pub struct State {
@@ -83,15 +85,27 @@ index a91144f..97b9f41 100644
              password_input = password_input.on_input(Msg::Password);
  
              if self.responder.is_some() {
-@@ -211,8 +229,19 @@ impl State {
+@@ -211,8 +229,31 @@ impl State {
                  authenticate_button = authenticate_button.on_press(Msg::Authenticate);
              }
          }
 -        let mut right_column: Vec<cosmic::Element<_>> = vec![password_input.into()];
 -        if self.retries > 0 {
 +        let mut right_column: Vec<cosmic::Element<_>> = Vec::new();
++        // One slot for the finger message or the password field. The height is
++        // the secure input: 16px lock/eye icons plus 8px padding on each side.
++        // ponytail: fixed 32px; if libcosmic changes that padding, size the slot
++        // from a real password field instead.
 +        if self.password_prompt {
 +            right_column.push(password_input.into());
++        } else {
++            let info = self.message.as_deref().unwrap_or("");
++            right_column.push(
++                widget::container(widget::text::body(info))
++                    .width(iced::Length::Fill)
++                    .center_y(iced::Length::Fixed(32.0))
++                    .into(),
++            );
 +        }
 +        if let Some(error) = &self.error {
 +            right_column.push(
@@ -105,13 +119,3 @@ index a91144f..97b9f41 100644
              right_column.push(
                  widget::text::body(&self.msg_invalid_password)
                      .class(cosmic::theme::Text::Color(iced::Color::from_rgb(
-@@ -223,6 +252,9 @@ impl State {
-         } else {
-             right_column.push(widget::text::body("").into())
-         }
-+        if let Some(info) = &self.message {
-+            right_column.push(widget::text::body(info).into());
-+        }
-         let icon = widget::icon::from_name(
-             self.params
-                 .icon_name

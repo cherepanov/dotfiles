@@ -1,9 +1,10 @@
-# Manual test loop for patched cosmic-osd. Does not install over /usr/bin.
+# Patched cosmic-osd: debug test loop, plus a release install.
 #
 #   make prepare && make build
 #   make run          # terminal 1: replaces the session OSD
 #   make prompt       # terminal 2: pops the polkit dialog
 #   make restore      # put the installed binary back
+#   make install      # release build, divert PPA binary, install to /usr/bin
 
 OSD_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 BUILD_DIR ?= $(OSD_DIR)/build
@@ -11,14 +12,18 @@ PATCH_DIR := $(OSD_DIR)/patches
 REPO_URL ?= https://github.com/pop-os/cosmic-osd.git
 COSMIC_OSD_REV ?= 3d8f746
 HELPER := /usr/libexec/polkit-agent-helper-1
+TARGET_BIN := /usr/bin/cosmic-osd
+DIVERT_BIN := /usr/bin/cosmic-osd.ppa
 
-.PHONY: help prepare build run prompt restore clean
+.PHONY: help prepare build release run prompt install restore clean
 
 help:
 	@echo "make prepare  - clone $(COSMIC_OSD_REV) into build/ and apply patches/"
 	@echo "make build    - debug build of the patched tree"
+	@echo "make release  - release build of the patched tree"
 	@echo "make run      - stop session cosmic-osd and run the debug binary"
 	@echo "make prompt   - pkexec /bin/true  (needs the test OSD running)"
+	@echo "make install  - build release binary and install it to $(TARGET_BIN)"
 	@echo "make restore  - restart the installed /usr/bin/cosmic-osd"
 	@echo "make clean    - remove build/"
 
@@ -33,6 +38,9 @@ prepare:
 build: prepare
 	cd "$(BUILD_DIR)" && POLKIT_AGENT_HELPER_1="$(HELPER)" cargo build
 
+release: prepare
+	cd "$(BUILD_DIR)" && POLKIT_AGENT_HELPER_1="$(HELPER)" cargo build --release
+
 run: build
 	-killall -q cosmic-osd
 	@echo "patched cosmic-osd running; in another terminal: make prompt"
@@ -40,6 +48,14 @@ run: build
 
 prompt:
 	pkexec /bin/true
+
+install: release
+	@if ! dpkg-divert --list "$(TARGET_BIN)" | grep -q "$(TARGET_BIN)"; then \
+		sudo dpkg-divert --add --rename --divert "$(DIVERT_BIN)" "$(TARGET_BIN)"; \
+	fi
+	sudo install -m 755 "$(BUILD_DIR)/target/release/cosmic-osd" "$(TARGET_BIN)"
+	-killall -q cosmic-osd
+	@echo "installed release cosmic-osd to $(TARGET_BIN)"
 
 restore:
 	-killall -q cosmic-osd
