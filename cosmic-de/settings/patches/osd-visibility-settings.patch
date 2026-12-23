@@ -45,18 +45,18 @@ index 0f7282f..e19e66c 100644
          {
 diff --git a/cosmic-settings/src/pages/desktop/on_screen_display.rs b/cosmic-settings/src/pages/desktop/on_screen_display.rs
 new file mode 100644
-index 0000000..04b6e20
+index 0000000..22f45bc
 --- /dev/null
 +++ b/cosmic-settings/src/pages/desktop/on_screen_display.rs
-@@ -0,0 +1,369 @@
+@@ -0,0 +1,458 @@
 +// Copyright 2023 System76 <info@system76.com>
 +// SPDX-License-Identifier: GPL-3.0-only
 +
 +use cosmic::Element;
 +use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
++use cosmic::iced::futures::{SinkExt, StreamExt};
 +use cosmic::widget::settings;
 +use cosmic_settings_page::{self as page, Section, section};
-+use slab::Slab;
 +use slotmap::SlotMap;
 +use tracing::error;
 +
@@ -122,10 +122,34 @@ index 0000000..04b6e20
 +            .position(|&overlay| overlay == self)
 +            .expect("overlay is listed in Overlay::ALL")
 +    }
++
++    fn description_id(
++        self,
++        keyboard_layout: usize,
++        volume: usize,
++        source_volume: usize,
++        brightness: usize,
++        keyboard_brightness: usize,
++        airplane_mode: usize,
++        touchpad: usize,
++        display_toggle: usize,
++    ) -> usize {
++        match self {
++            Self::KeyboardLayout => keyboard_layout,
++            Self::Volume => volume,
++            Self::SourceVolume => source_volume,
++            Self::Brightness => brightness,
++            Self::KeyboardBrightness => keyboard_brightness,
++            Self::AirplaneMode => airplane_mode,
++            Self::Touchpad => touchpad,
++            Self::DisplayToggle => display_toggle,
++        }
++    }
 +}
 +
 +#[derive(Clone, Copy, Debug)]
 +pub enum Message {
++    Reload,
 +    SetOverlays(bool),
 +    Set(Overlay, bool),
 +}
@@ -163,6 +187,13 @@ index 0000000..04b6e20
 +        self.reload();
 +        cosmic::Task::none()
 +    }
++
++    fn subscription(
++        &self,
++        _core: &cosmic::Core,
++    ) -> cosmic::iced::Subscription<crate::pages::Message> {
++        osd_config_watch().map(crate::pages::Message::OnScreenDisplay)
++    }
 +}
 +
 +impl page::AutoBind<crate::pages::Message> for Page {}
@@ -191,6 +222,7 @@ index 0000000..04b6e20
 +
 +    pub fn update(&mut self, message: Message) -> cosmic::iced::Task<crate::app::Message> {
 +        match message {
++            Message::Reload => self.reload(),
 +            Message::SetOverlays(value) => {
 +                if let Err(err) = self.config.set(SHOW_OVERLAYS, value) {
 +                    error!(?err, "Failed to set config '{SHOW_OVERLAYS}'");
@@ -222,29 +254,38 @@ index 0000000..04b6e20
 +}
 +
 +fn overlays() -> Section<crate::pages::Message> {
-+    let mut descriptions = Slab::new();
-+    descriptions.insert(fl!("on-screen-display", "show-overlays"));
-+    for overlay in Overlay::ALL {
-+        descriptions.insert(overlay.label());
-+    }
++    crate::slab!(descriptions {
++        show_overlays = fl!("on-screen-display", "show-overlays");
++        keyboard_layout = fl!("on-screen-display", "keyboard-layout");
++        volume = fl!("on-screen-display", "volume");
++        source_volume = fl!("on-screen-display", "source-volume");
++        brightness = fl!("on-screen-display", "brightness");
++        keyboard_brightness = fl!("on-screen-display", "keyboard-brightness");
++        airplane_mode = fl!("on-screen-display", "airplane-mode");
++        touchpad = fl!("on-screen-display", "touchpad");
++        display_toggle = fl!("on-screen-display", "display-toggle");
++    });
 +
 +    Section::default()
 +        .title(fl!("on-screen-display"))
 +        .descriptions(descriptions)
 +        .view::<Page>(move |_binder, page, section| {
 +            let mut list = settings::section().title(&section.title);
-+            let show_overlays = section
-+                .descriptions
-+                .iter()
-+                .next()
-+                .map(|(_, text)| text.as_str())
-+                .unwrap_or("");
 +            list = list.add(
-+                settings::item::builder(show_overlays)
++                settings::item::builder(&section.descriptions[show_overlays])
 +                    .toggler(page.show_overlays, Message::SetOverlays),
 +            );
 +            for overlay in Overlay::ALL {
-+                let label = &section.descriptions[overlay.slot() + 1];
++                let label = &section.descriptions[overlay.description_id(
++                    keyboard_layout,
++                    volume,
++                    source_volume,
++                    brightness,
++                    keyboard_brightness,
++                    airplane_mode,
++                    touchpad,
++                    display_toggle,
++                )];
 +                list = list.add(
 +                    settings::item::builder(label).toggler(page.shown(overlay), move |value| {
 +                        Message::Set(overlay, value)
@@ -253,6 +294,32 @@ index 0000000..04b6e20
 +            }
 +            Element::from(list).map(crate::pages::Message::OnScreenDisplay)
 +        })
++}
++
++fn osd_config_watch() -> cosmic::iced::Subscription<Message> {
++    cosmic::iced::Subscription::run(|| {
++        cosmic::iced::stream::channel(
++            4,
++            |mut output: futures::channel::mpsc::Sender<Message>| async move {
++                let Ok(config) = cosmic_config::Config::new(OSD_CONFIG, OSD_CONFIG_VERSION) else {
++                    std::future::pending::<()>().await;
++                    return;
++                };
++                let (tx, mut rx) = futures::channel::mpsc::unbounded();
++                let Ok(_watcher) = config.watch(move |_config, _keys| {
++                    let _ = tx.unbounded_send(());
++                }) else {
++                    std::future::pending::<()>().await;
++                    return;
++                };
++                while rx.next().await.is_some() {
++                    if output.send(Message::Reload).await.is_err() {
++                        break;
++                    }
++                }
++            },
++        )
++    })
 +}
 +
 +#[cfg(test)]
@@ -319,8 +386,19 @@ index 0000000..04b6e20
 +            assert_eq!(Overlay::ALL[overlay.slot()], overlay);
 +        }
 +        let section = overlays();
++        assert_eq!(
++            section.descriptions[0],
++            fl!("on-screen-display", "show-overlays")
++        );
 +        for overlay in Overlay::ALL {
-+            assert_eq!(section.descriptions[overlay.slot() + 1], overlay.label());
++            assert!(
++                section
++                    .descriptions
++                    .iter()
++                    .any(|(_, text)| text == &overlay.label()),
++                "missing label for {:?}",
++                overlay
++            );
 +        }
 +    }
 +
@@ -397,6 +475,17 @@ index 0000000..04b6e20
 +        fs::set_permissions(&dir, original).unwrap();
 +        assert!(page.shown(Overlay::KeyboardLayout));
 +        assert!(shown(&page.config, Overlay::KeyboardLayout.key()));
++        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn reload_picks_up_an_external_key_change() {
++        let home = temp_home();
++        let mut page = page_at(&home);
++        write_key(&page.config, Overlay::Volume.key(), "false\n");
++        assert!(page.shown(Overlay::Volume));
++        let _ = page.update(Message::Reload);
++        assert!(!page.shown(Overlay::Volume));
 +        let _ = fs::remove_dir_all(home);
 +    }
 +

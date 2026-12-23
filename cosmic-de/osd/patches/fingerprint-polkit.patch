@@ -7,11 +7,12 @@ Hide the password field until PAM asks for a password, matching the lock
 screen: the finger prompt is the only control while the reader is armed.
 Keep one slot the height of the password field for either the finger
 message or the input, so the dialog does not resize when that text appears.
+A failed fingerprint conversation does not count as a password retry.
 
 Applies to pop-os/cosmic-osd 3d8f746 (epoch-1.12.0 / installed PPA build).
 
 diff --git a/src/components/polkit_dialog.rs b/src/components/polkit_dialog.rs
-index a91144f..075e094 100644
+index a91144f..e6b177e 100644
 --- a/src/components/polkit_dialog.rs
 +++ b/src/components/polkit_dialog.rs
 @@ -50,8 +50,10 @@ pub struct State {
@@ -23,7 +24,7 @@ index a91144f..075e094 100644
 +    message: Option<String>,
 +    error: Option<String>,
 +    password_prompt: bool,
-+    password_label: String, // TODO
++    password_label: String,
      echo: bool,
      pub text_input_id: iced::id::Id,
      sensitive: bool,
@@ -36,7 +37,7 @@ index a91144f..075e094 100644
                  password_label: String::new(),
                  echo: false,
                  text_input_id,
-@@ -133,11 +137,19 @@ impl State {
+@@ -133,27 +137,44 @@ impl State {
                  polkit_agent_helper::Event::Request(s, echo) => {
                      self.password_label = s;
                      self.echo = echo;
@@ -57,13 +58,20 @@ index a91144f..075e094 100644
                      self.message = Some(s);
                  }
                  polkit_agent_helper::Event::Complete(success) => {
-@@ -148,12 +160,18 @@ impl State {
+                     if success {
+                         return (None, self.respond(Ok(())));
+                     } else {
+-                        self.retries += 1;
++                        // Password retries belong to this dialog only. A new
++                        // polkit request builds a new State with retries = 0.
++                        self.retries =
++                            password_retries_after_failure(self.retries, self.password_prompt);
                          self.sensitive = true;
                          self.responder = None;
                          self.password.clear();
 +                        self.password_prompt = false;
 +                        self.message = None;
-+                        self.error = None;
++                        // Keep the PAM error until the next Request or ShowError.
                          let cmd = widget::text_input::focus(self.text_input_id.clone());
                          return (Some(self), cmd);
                      };
@@ -76,7 +84,7 @@ index a91144f..075e094 100644
                  self.sensitive = false; // TODO: show spinner?
                  if let Some(responder) = self.responder.clone() {
                      let password = self.password.clone();
-@@ -203,7 +221,7 @@ impl State {
+@@ -203,7 +224,7 @@ impl State {
          };
          let mut cancel_button = widget::button::standard(&self.msg_cancel).on_press(Msg::Cancel);
          let mut authenticate_button = widget::button::suggested(&self.msg_authenticate);
@@ -85,7 +93,7 @@ index a91144f..075e094 100644
              password_input = password_input.on_input(Msg::Password);
  
              if self.responder.is_some() {
-@@ -211,8 +229,31 @@ impl State {
+@@ -211,8 +232,31 @@ impl State {
                  authenticate_button = authenticate_button.on_press(Msg::Authenticate);
              }
          }
@@ -115,7 +123,43 @@ index a91144f..075e094 100644
 +                    )))
 +                    .into(),
 +            );
-+        } else if self.retries > 0 {
++        } else if show_invalid_password(self.retries, self.error.is_some()) {
              right_column.push(
                  widget::text::body(&self.msg_invalid_password)
                      .class(cosmic::theme::Text::Color(iced::Color::from_rgb(
+@@ -258,3 +302,35 @@ impl State {
+         ])
+     }
+ }
++
++/// Count a failed conversation only when PAM had asked for a password.
++fn password_retries_after_failure(retries: u32, password_prompt: bool) -> u32 {
++    if password_prompt {
++        retries.saturating_add(1)
++    } else {
++        retries
++    }
++}
++
++fn show_invalid_password(retries: u32, has_pam_error: bool) -> bool {
++    retries > 0 && !has_pam_error
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn fingerprint_failure_does_not_count_as_a_password_retry() {
++        assert_eq!(password_retries_after_failure(0, false), 0);
++        assert!(!show_invalid_password(0, false));
++        assert!(!show_invalid_password(0, true));
++    }
++
++    #[test]
++    fn password_failure_counts_and_shows_until_a_pam_error_arrives() {
++        assert_eq!(password_retries_after_failure(0, true), 1);
++        assert!(show_invalid_password(1, false));
++        assert!(!show_invalid_password(1, true));
++    }
++}

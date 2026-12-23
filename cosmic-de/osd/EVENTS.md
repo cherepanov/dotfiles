@@ -87,7 +87,7 @@ Pin both packages to the commits that match the installed PPA (`cosmic-osd` and 
 
 Then classify the surface:
 
-1. **Overlay pill.** Give it a `show_*_osd` key. In osd, map the new `Params` variant, or reuse a key when two variants are the same event (coarse and exact brightness share `show_brightness_osd`). Route the pill through `create_indicator`. `Params::enabled()` already ANDs that key with `show_overlays`. Extend `visibility_keys_cover_toggleable_osds`. In Settings, add an `Overlay` variant, key, label, `ALL` entry, English ftl string, and extend `overlay_keys_cover_toggleable_osds`. Leave **Show overlays** as `descriptions[0]`; overlay labels sit at `slot() + 1`. Add a row to the overlay table above.
+1. **Overlay pill.** Give it a `show_*_osd` key. In osd, map the new `Params` variant, or reuse a key when two variants are the same event (coarse and exact brightness share `show_brightness_osd`). Route the pill through `create_indicator`. `Params::enabled()` already ANDs that key with `show_overlays`. Extend `visibility_keys_cover_toggleable_osds`. In Settings, add an `Overlay` variant, key, label, `ALL` entry, named slab description, English ftl string, and extend `overlay_keys_cover_toggleable_osds`. Add a row to the overlay table above.
 2. **Dialog, identify numbers, or polkit.** Leave it always-on. Add a row to the always-on table. Do not add a Settings toggle.
 
 Run `make test` in `osd/` and `settings/`, then rebuild and reinstall both binaries. A missing key still means shown, so an overlay that lands before its Settings toggle stays visible.
