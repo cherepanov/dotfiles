@@ -19,6 +19,10 @@ Package details: `bash/README.md`, `mpv/README.md`, `cosmic-de/README.md`, `Kima
 
 → [`Kimax_BS-U35WF/AGENTS.md`](Kimax_BS-U35WF/AGENTS.md)
 
+## COSMIC patches
+
+→ [`cosmic-de/AGENTS.md`](cosmic-de/AGENTS.md)
+
 ## Publish a config
 
 When the user stages or asks to publish a home/config file:

@@ -45,7 +45,7 @@ index 0f7282f..e19e66c 100644
          {
 diff --git a/cosmic-settings/src/pages/desktop/on_screen_display.rs b/cosmic-settings/src/pages/desktop/on_screen_display.rs
 new file mode 100644
-index 0000000..22f45bc
+index 0000000..8027531
 --- /dev/null
 +++ b/cosmic-settings/src/pages/desktop/on_screen_display.rs
 @@ -0,0 +1,458 @@
@@ -256,14 +256,14 @@ index 0000000..22f45bc
 +fn overlays() -> Section<crate::pages::Message> {
 +    crate::slab!(descriptions {
 +        show_overlays = fl!("on-screen-display", "show-overlays");
-+        keyboard_layout = fl!("on-screen-display", "keyboard-layout");
-+        volume = fl!("on-screen-display", "volume");
-+        source_volume = fl!("on-screen-display", "source-volume");
-+        brightness = fl!("on-screen-display", "brightness");
-+        keyboard_brightness = fl!("on-screen-display", "keyboard-brightness");
-+        airplane_mode = fl!("on-screen-display", "airplane-mode");
-+        touchpad = fl!("on-screen-display", "touchpad");
-+        display_toggle = fl!("on-screen-display", "display-toggle");
++        keyboard_layout = Overlay::KeyboardLayout.label();
++        volume = Overlay::Volume.label();
++        source_volume = Overlay::SourceVolume.label();
++        brightness = Overlay::Brightness.label();
++        keyboard_brightness = Overlay::KeyboardBrightness.label();
++        airplane_mode = Overlay::AirplaneMode.label();
++        touchpad = Overlay::Touchpad.label();
++        display_toggle = Overlay::DisplayToggle.label();
 +    });
 +
 +    Section::default()

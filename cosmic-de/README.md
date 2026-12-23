@@ -18,6 +18,7 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 | `osd/Makefile` | Patch, debug-test, and release-install a patched `cosmic-osd` |
 | `osd/patches/` | Diffs applied on `3d8f746` (`epoch-1.12.0`, matches the installed PPA build) |
 | `osd/config/show_keyboard_layout_osd` | User cosmic-config value that turns the layout-switch OSD off |
+| `AGENTS.md` | Agent rules for patch edits: compile-check, no new warnings, review gate |
 | `osd/EVENTS.md` | Every `cosmic-osd` overlay, dialog, CLI command, and visibility key |
 | `settings/Makefile` | Patch, test, and release-install a patched `cosmic-settings` |
 | `settings/patches/` | Diffs applied on `33991c1` (`epoch-1.12.0`, matches the installed PPA build) |
