@@ -5,14 +5,14 @@ but view() never rendered that field. Keep info and error separate so a
 failed match stays visible after pam_fprintd immediately re-arms the reader.
 Hide the password field until PAM asks for a password, matching the lock
 screen: the finger prompt is the only control while the reader is armed.
-Keep one slot the height of the password field for either the finger
+Keep one slot the measured height of the password field for either the finger
 message or the input, so the dialog does not resize when that text appears.
 A failed fingerprint conversation does not count as a password retry.
 
 Applies to pop-os/cosmic-osd 3d8f746 (epoch-1.12.0 / installed PPA build).
 
 diff --git a/src/components/polkit_dialog.rs b/src/components/polkit_dialog.rs
-index a91144f..e6b177e 100644
+index a91144f..e1a27dd 100644
 --- a/src/components/polkit_dialog.rs
 +++ b/src/components/polkit_dialog.rs
 @@ -50,8 +50,10 @@ pub struct State {
@@ -93,27 +93,24 @@ index a91144f..e6b177e 100644
              password_input = password_input.on_input(Msg::Password);
  
              if self.responder.is_some() {
-@@ -211,8 +232,31 @@ impl State {
+@@ -211,8 +232,28 @@ impl State {
                  authenticate_button = authenticate_button.on_press(Msg::Authenticate);
              }
          }
 -        let mut right_column: Vec<cosmic::Element<_>> = vec![password_input.into()];
 -        if self.retries > 0 {
 +        let mut right_column: Vec<cosmic::Element<_>> = Vec::new();
-+        // One slot for the finger message or the password field. The height is
-+        // the secure input: 16px lock/eye icons plus 8px padding on each side.
-+        // ponytail: fixed 32px; if libcosmic changes that padding, size the slot
-+        // from a real password field instead.
++        // One slot for the finger message or the password field. Measure the
++        // password field and keep that height, so the dialog does not resize
++        // when PAM switches from the reader to the password.
 +        if self.password_prompt {
 +            right_column.push(password_input.into());
 +        } else {
 +            let info = self.message.as_deref().unwrap_or("");
-+            right_column.push(
-+                widget::container(widget::text::body(info))
-+                    .width(iced::Length::Fill)
-+                    .center_y(iced::Length::Fixed(32.0))
-+                    .into(),
-+            );
++            right_column.push(password_slot(
++                password_input,
++                widget::container(widget::text::body(info)).width(iced::Length::Fill),
++            ));
 +        }
 +        if let Some(error) = &self.error {
 +            right_column.push(
@@ -127,10 +124,141 @@ index a91144f..e6b177e 100644
              right_column.push(
                  widget::text::body(&self.msg_invalid_password)
                      .class(cosmic::theme::Text::Color(iced::Color::from_rgb(
-@@ -258,3 +302,35 @@ impl State {
+@@ -258,3 +299,166 @@ impl State {
          ])
      }
  }
++
++/// Finger prompt sized from a real password field. The field is laid out and
++/// not drawn, so the slot matches the input height without showing the input.
++fn password_slot<'a>(
++    sizer: impl Into<cosmic::Element<'a, Msg>>,
++    content: impl Into<cosmic::Element<'a, Msg>>,
++) -> cosmic::Element<'a, Msg> {
++    cosmic::Element::new(PasswordSlot {
++        sizer: sizer.into(),
++        content: content.into(),
++    })
++}
++
++struct PasswordSlot<'a> {
++    sizer: cosmic::Element<'a, Msg>,
++    content: cosmic::Element<'a, Msg>,
++}
++
++impl widget::Widget<Msg, cosmic::Theme, cosmic::Renderer> for PasswordSlot<'_> {
++    fn size(&self) -> iced::Size<iced::Length> {
++        self.sizer.as_widget().size()
++    }
++
++    fn children(&self) -> Vec<iced::core::widget::Tree> {
++        vec![
++            iced::core::widget::Tree::new(&self.sizer),
++            iced::core::widget::Tree::new(&self.content),
++        ]
++    }
++
++    fn diff(&mut self, tree: &mut iced::core::widget::Tree) {
++        tree.diff_children(&mut [&mut self.sizer, &mut self.content]);
++    }
++
++    fn layout(
++        &mut self,
++        tree: &mut iced::core::widget::Tree,
++        renderer: &cosmic::Renderer,
++        limits: &iced::core::layout::Limits,
++    ) -> iced::core::layout::Node {
++        let sizer = self
++            .sizer
++            .as_widget_mut()
++            .layout(&mut tree.children[0], renderer, limits);
++        let slot = sizer.size();
++        let content = self
++            .content
++            .as_widget_mut()
++            .layout(
++                &mut tree.children[1],
++                renderer,
++                &iced::core::layout::Limits::new(iced::Size::ZERO, slot),
++            )
++            .align(iced::Alignment::Start, iced::Alignment::Center, slot);
++        iced::core::layout::Node::with_children(slot, vec![sizer, content])
++    }
++
++    fn draw(
++        &self,
++        tree: &iced::core::widget::Tree,
++        renderer: &mut cosmic::Renderer,
++        theme: &cosmic::Theme,
++        style: &iced::core::renderer::Style,
++        layout: iced::core::Layout<'_>,
++        cursor: iced::mouse::Cursor,
++        viewport: &iced::Rectangle,
++    ) {
++        let bounds = layout.bounds();
++        let Some(clipped) = bounds.intersection(viewport) else {
++            return;
++        };
++        let Some(content_layout) = layout.children().nth(1) else {
++            return;
++        };
++        iced::core::Renderer::with_layer(renderer, bounds, |renderer| {
++            self.content.as_widget().draw(
++                &tree.children[1],
++                renderer,
++                theme,
++                style,
++                content_layout,
++                cursor,
++                &clipped,
++            );
++        });
++    }
++
++    fn operate(
++        &mut self,
++        tree: &mut iced::core::widget::Tree,
++        layout: iced::core::Layout<'_>,
++        renderer: &cosmic::Renderer,
++        operation: &mut dyn widget::Operation,
++    ) {
++        let Some(content_layout) = layout.children().nth(1) else {
++            return;
++        };
++        self.content.as_widget_mut().operate(
++            &mut tree.children[1],
++            content_layout,
++            renderer,
++            operation,
++        );
++    }
++
++    fn update(
++        &mut self,
++        tree: &mut iced::core::widget::Tree,
++        event: &iced::Event,
++        layout: iced::core::Layout<'_>,
++        cursor: iced::mouse::Cursor,
++        renderer: &cosmic::Renderer,
++        clipboard: &mut dyn iced::core::Clipboard,
++        shell: &mut iced::core::Shell<'_, Msg>,
++        viewport: &iced::Rectangle,
++    ) {
++        let Some(content_layout) = layout.children().nth(1) else {
++            return;
++        };
++        self.content.as_widget_mut().update(
++            &mut tree.children[1],
++            event,
++            content_layout,
++            cursor,
++            renderer,
++            clipboard,
++            shell,
++            viewport,
++        );
++    }
++}
 +
 +/// Count a failed conversation only when PAM had asked for a password.
 +fn password_retries_after_failure(retries: u32, password_prompt: bool) -> u32 {
