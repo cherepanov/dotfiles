@@ -12,7 +12,7 @@ A failed fingerprint conversation does not count as a password retry.
 Applies to pop-os/cosmic-osd 3d8f746 (epoch-1.12.0 / installed PPA build).
 
 diff --git a/src/components/polkit_dialog.rs b/src/components/polkit_dialog.rs
-index a91144f..e1a27dd 100644
+index a91144f..a046bc3 100644
 --- a/src/components/polkit_dialog.rs
 +++ b/src/components/polkit_dialog.rs
 @@ -50,8 +50,10 @@ pub struct State {
@@ -93,7 +93,7 @@ index a91144f..e1a27dd 100644
              password_input = password_input.on_input(Msg::Password);
  
              if self.responder.is_some() {
-@@ -211,8 +232,28 @@ impl State {
+@@ -211,13 +232,29 @@ impl State {
                  authenticate_button = authenticate_button.on_press(Msg::Authenticate);
              }
          }
@@ -115,19 +115,30 @@ index a91144f..e1a27dd 100644
 +        if let Some(error) = &self.error {
 +            right_column.push(
 +                widget::text::body(error)
-+                    .class(cosmic::theme::Text::Color(iced::Color::from_rgb(
-+                        1.0, 0.0, 0.0,
-+                    )))
++                    .class(cosmic::theme::Text::Custom(error_text_style))
 +                    .into(),
 +            );
 +        } else if show_invalid_password(self.retries, self.error.is_some()) {
              right_column.push(
                  widget::text::body(&self.msg_invalid_password)
-                     .class(cosmic::theme::Text::Color(iced::Color::from_rgb(
-@@ -258,3 +299,166 @@ impl State {
+-                    .class(cosmic::theme::Text::Color(iced::Color::from_rgb(
+-                        1.0, 0.0, 0.0,
+-                    )))
++                    .class(cosmic::theme::Text::Custom(error_text_style))
+                     .into(),
+             );
+         } else {
+@@ -258,3 +295,173 @@ impl State {
          ])
      }
  }
++
++fn error_text_style(theme: &cosmic::Theme) -> iced::widget::text::Style {
++    iced::widget::text::Style {
++        color: Some(theme.cosmic().destructive.base.into()),
++        ..Default::default()
++    }
++}
 +
 +/// Finger prompt sized from a real password field. The field is laid out and
 +/// not drawn, so the slot matches the input height without showing the input.

@@ -62,7 +62,7 @@ printf 'false\n' > "${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.Cosmic
 
 ## What this change does
 
-`src/config.rs` gets `osd_enabled(key)`, in the same style as the amplification-key readers already in that file. `overlay_enabled(key)` is true only when both `show_overlays` and that overlay key allow the pill.
+`src/config.rs` gets `overlay_enabled(key)`. It is true only when both `show_overlays` and that overlay key allow the pill. A missing key stays shown. A present key that is not a RON bool hides that overlay.
 
 `Params::visibility_key()` maps each overlay to its key. `DisplayNumber` has no key, so identify numbers stay shown. `Params::enabled()` is true when there is no key, and otherwise follows `overlay_enabled`.
 
@@ -86,7 +86,7 @@ Hiding `show_volume_osd` hides the speaker pill. The volume-change sound still p
 - `config::tests::missing_key_defaults_to_shown`
 - `config::tests::show_overlays_false_hides_every_overlay_key`
 - `config::tests::false_hides_only_that_key`
-- `config::tests::invalid_key_hides_osd`
+- `config::tests::invalid_key_hides_that_overlay`
 - `components::osd_indicator::tests::visibility_keys_cover_toggleable_osds`
 
 The last test fails to compile if a new `Params` variant is added without a visibility key or an explicit always-on mapping.

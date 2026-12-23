@@ -137,7 +137,7 @@ index 47a9233..f36d5ce 100644
 +    }
 +}
 diff --git a/src/config.rs b/src/config.rs
-index 6bee242..6e9cf80 100644
+index 6bee242..ea6ce85 100644
 --- a/src/config.rs
 +++ b/src/config.rs
 @@ -1,8 +1,12 @@
@@ -153,18 +153,21 @@ index 6bee242..6e9cf80 100644
  
  pub fn amplification_sink() -> bool {
      Config::new(AUDIO_CONFIG, 1)
-@@ -17,3 +21,112 @@ pub fn amplification_source() -> bool {
+@@ -17,3 +21,111 @@ pub fn amplification_source() -> bool {
          .and_then(|config| config.get::<bool>(AMPLIFICATION_SOURCE).ok())
          .unwrap_or(false)
  }
 +
 +const SHOW_OVERLAYS: &str = "show_overlays";
 +
-+/// Missing keys default to shown, matching upstream OSD behavior.
-+/// A present but unreadable key hides that OSD so a bad edit is obvious.
-+pub fn osd_enabled(key: &str) -> bool {
++/// `show_overlays` hides every overlay pill. Per-overlay keys stay as stored.
++/// Each check re-reads the files, so a key edited on disk applies on the next
++/// overlay event.
++/// ponytail: no cache. A Config::watch could keep the keys in memory and skip
++/// these reads; a missed watch would then need a fallback re-read.
++pub fn overlay_enabled(key: &str) -> bool {
 +    match Config::new(OSD_CONFIG, OSD_CONFIG_VERSION) {
-+        Ok(config) => osd_enabled_in(&config, key),
++        Ok(config) => overlay_enabled_in(&config, key),
 +        Err(why) => {
 +            log::error!("cosmic-osd config: {why}");
 +            true
@@ -172,17 +175,13 @@ index 6bee242..6e9cf80 100644
 +    }
 +}
 +
-+/// `show_overlays` hides every overlay pill. Per-overlay keys stay as stored.
-+pub fn overlay_enabled(key: &str) -> bool {
-+    osd_enabled(SHOW_OVERLAYS) && osd_enabled(key)
-+}
-+
-+#[cfg(test)]
 +fn overlay_enabled_in(config: &Config, key: &str) -> bool {
-+    osd_enabled_in(config, SHOW_OVERLAYS) && osd_enabled_in(config, key)
++    key_enabled_in(config, SHOW_OVERLAYS) && key_enabled_in(config, key)
 +}
 +
-+fn osd_enabled_in(config: &Config, key: &str) -> bool {
++/// Missing keys default to shown, matching upstream overlay behavior.
++/// A present but unreadable key hides that overlay so a bad edit is obvious.
++fn key_enabled_in(config: &Config, key: &str) -> bool {
 +    match config.get::<bool>(key) {
 +        Ok(value) => value,
 +        Err(why) if !why.is_err() => true,
@@ -228,7 +227,7 @@ index 6bee242..6e9cf80 100644
 +    fn missing_key_defaults_to_shown() {
 +        let home = temp_home();
 +        let config = osd_config_at(&home);
-+        assert!(osd_enabled_in(&config, "show_keyboard_layout_osd"));
++        assert!(key_enabled_in(&config, "show_keyboard_layout_osd"));
 +        assert!(overlay_enabled_in(&config, "show_keyboard_layout_osd"));
 +        let _ = fs::remove_dir_all(home);
 +    }
@@ -241,7 +240,7 @@ index 6bee242..6e9cf80 100644
 +        write_key(&config, "show_volume_osd", "true\n");
 +        assert!(!overlay_enabled_in(&config, "show_volume_osd"));
 +        assert!(!overlay_enabled_in(&config, "show_keyboard_layout_osd"));
-+        assert!(osd_enabled_in(&config, "show_volume_osd"));
++        assert!(key_enabled_in(&config, "show_volume_osd"));
 +        let _ = fs::remove_dir_all(home);
 +    }
 +
@@ -251,18 +250,18 @@ index 6bee242..6e9cf80 100644
 +        let config = osd_config_at(&home);
 +        write_key(&config, "show_keyboard_layout_osd", "false\n");
 +        write_key(&config, "show_volume_osd", "true\n");
-+        assert!(!osd_enabled_in(&config, "show_keyboard_layout_osd"));
-+        assert!(osd_enabled_in(&config, "show_volume_osd"));
-+        assert!(osd_enabled_in(&config, "show_brightness_osd"));
++        assert!(!key_enabled_in(&config, "show_keyboard_layout_osd"));
++        assert!(key_enabled_in(&config, "show_volume_osd"));
++        assert!(key_enabled_in(&config, "show_brightness_osd"));
 +        let _ = fs::remove_dir_all(home);
 +    }
 +
 +    #[test]
-+    fn invalid_key_hides_osd() {
++    fn invalid_key_hides_that_overlay() {
 +        let home = temp_home();
 +        let config = osd_config_at(&home);
 +        write_key(&config, "show_keyboard_layout_osd", "False\n");
-+        assert!(!osd_enabled_in(&config, "show_keyboard_layout_osd"));
++        assert!(!key_enabled_in(&config, "show_keyboard_layout_osd"));
 +        let _ = fs::remove_dir_all(home);
 +    }
 +}
