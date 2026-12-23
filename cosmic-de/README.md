@@ -81,7 +81,7 @@ make install
 | Patch | Why |
 |-------|-----|
 | `fingerprint-polkit.patch` | Polkit dialog shows PAM finger prompts and match failures, and hides the password field until `pam_fprintd` finishes. The finger message and the password field share one slot, so the dialog height stays put. Upstream stores those strings and never draws them, so the dialog looks password-only. |
-| `osd-visibility.patch` | Each overlay reads a bool under `com.system76.CosmicOsd` `v1`. Missing keys stay shown. A present key that is not a RON bool hides that OSD. |
+| `osd-visibility.patch` | Each overlay reads a bool under `com.system76.CosmicOsd` `v1`. Missing keys stay shown. A present key that is not a RON bool hides that OSD. `show_overlays=false` hides every overlay pill and leaves the per-overlay keys as stored. |
 
 Install copies `osd/config/show_keyboard_layout_osd` when that user key is absent. To turn the layout OSD back on, or to flip another popup:
 
@@ -91,6 +91,15 @@ printf 'true\n' > "${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicO
 ```
 
 The file is one RON bool. `false` hides that popup; delete the file or write `true` to show it again. The next popup of that kind re-reads the file.
+
+To hide every overlay pill at once, without stopping `cosmic-osd`:
+
+```bash
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicOsd/v1"
+printf 'false\n' > "${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicOsd/v1/show_overlays"
+```
+
+Identify-display numbers, polkit, and the power and headphone dialogs stay on. Per-overlay keys stay as stored, so writing `true` to `show_overlays` restores the previous mix.
 
 Full event list, including dialogs that stay on and the checklist for a new event: [`osd/EVENTS.md`](osd/EVENTS.md).
 
@@ -106,11 +115,11 @@ make prepare && make test
 make install
 ```
 
-After install, **COSMIC Settings → Desktop → On-screen display** writes the same `com.system76.CosmicOsd` keys that patched `cosmic-osd` reads. Missing keys stay on. Dialogs listed in `osd/EVENTS.md` stay always-on. `make restore` stops Settings; open it again from the session so PATH picks `~/.local/bin/cosmic-settings`.
+After install, **COSMIC Settings → Desktop → On-screen display** writes the same `com.system76.CosmicOsd` keys that patched `cosmic-osd` reads. **Show overlays** writes `show_overlays` and hides every overlay pill when off. Missing keys stay on. Dialogs listed in `osd/EVENTS.md` stay always-on. `make restore` stops Settings; open it again from the session so PATH picks `~/.local/bin/cosmic-settings`.
 
 | Patch | Why |
 |-------|-----|
-| `osd-visibility-settings.patch` | Adds Desktop → On-screen display toggles for the eight overlay keys. |
+| `osd-visibility-settings.patch` | Adds Desktop → On-screen display: a master **Show overlays** toggler and one toggler per overlay key. |
 
 To drop the override:
 

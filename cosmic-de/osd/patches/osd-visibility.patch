@@ -1,9 +1,10 @@
-Let cosmic-osd skip individual overlay popups from cosmic-config.
+Let cosmic-osd skip overlay popups from cosmic-config.
 
 Keys live under com.system76.CosmicOsd v1. A missing key stays shown, so
 stock behavior is unchanged until a key is set. A present key that is not
-a RON bool hides that OSD. Identify-display numbers, polkit, and
-logout/restart/shutdown timers are not gated.
+a RON bool hides that OSD. show_overlays=false hides every overlay pill
+and leaves the per-overlay keys as stored. Identify-display numbers,
+polkit, and logout/restart/shutdown timers are not gated.
 
 Applies to pop-os/cosmic-osd 3d8f746 (epoch-1.12.0 / installed PPA build).
 
@@ -47,10 +48,10 @@ index 9a02518..4fcf0a6 100644
              Msg::OutputInfo(output, name) => {
                  if self.wayland_connection.is_none() {
 diff --git a/src/components/osd_indicator.rs b/src/components/osd_indicator.rs
-index 47a9233..bc0d562 100644
+index 47a9233..f36d5ce 100644
 --- a/src/components/osd_indicator.rs
 +++ b/src/components/osd_indicator.rs
-@@ -37,6 +37,27 @@ pub enum Params {
+@@ -37,6 +37,28 @@ pub enum Params {
  }
  
  impl Params {
@@ -71,14 +72,15 @@ index 47a9233..bc0d562 100644
 +    }
 +
 +    /// Identify-display numbers have no visibility key and stay shown.
++    /// `show_overlays=false` hides every pill that has a key.
 +    pub fn enabled(&self) -> bool {
-+        self.visibility_key().is_none_or(config::osd_enabled)
++        self.visibility_key().is_none_or(config::overlay_enabled)
 +    }
 +
      fn icon_name(&self) -> &'static str {
          match self {
              Self::DisplayBrightness(_) | Self::DisplayBrightnessExact(_) => {
-@@ -457,3 +478,55 @@ impl State {
+@@ -457,3 +479,55 @@ impl State {
          }
      }
  }
@@ -135,7 +137,7 @@ index 47a9233..bc0d562 100644
 +    }
 +}
 diff --git a/src/config.rs b/src/config.rs
-index 6bee242..1a3f58d 100644
+index 6bee242..6e9cf80 100644
 --- a/src/config.rs
 +++ b/src/config.rs
 @@ -1,8 +1,12 @@
@@ -151,10 +153,12 @@ index 6bee242..1a3f58d 100644
  
  pub fn amplification_sink() -> bool {
      Config::new(AUDIO_CONFIG, 1)
-@@ -17,3 +21,87 @@ pub fn amplification_source() -> bool {
+@@ -17,3 +21,112 @@ pub fn amplification_source() -> bool {
          .and_then(|config| config.get::<bool>(AMPLIFICATION_SOURCE).ok())
          .unwrap_or(false)
  }
++
++const SHOW_OVERLAYS: &str = "show_overlays";
 +
 +/// Missing keys default to shown, matching upstream OSD behavior.
 +/// A present but unreadable key hides that OSD so a bad edit is obvious.
@@ -166,6 +170,16 @@ index 6bee242..1a3f58d 100644
 +            true
 +        }
 +    }
++}
++
++/// `show_overlays` hides every overlay pill. Per-overlay keys stay as stored.
++pub fn overlay_enabled(key: &str) -> bool {
++    osd_enabled(SHOW_OVERLAYS) && osd_enabled(key)
++}
++
++#[cfg(test)]
++fn overlay_enabled_in(config: &Config, key: &str) -> bool {
++    osd_enabled_in(config, SHOW_OVERLAYS) && osd_enabled_in(config, key)
 +}
 +
 +fn osd_enabled_in(config: &Config, key: &str) -> bool {
@@ -215,6 +229,19 @@ index 6bee242..1a3f58d 100644
 +        let home = temp_home();
 +        let config = osd_config_at(&home);
 +        assert!(osd_enabled_in(&config, "show_keyboard_layout_osd"));
++        assert!(overlay_enabled_in(&config, "show_keyboard_layout_osd"));
++        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn show_overlays_false_hides_every_overlay_key() {
++        let home = temp_home();
++        let config = osd_config_at(&home);
++        write_key(&config, "show_overlays", "false\n");
++        write_key(&config, "show_volume_osd", "true\n");
++        assert!(!overlay_enabled_in(&config, "show_volume_osd"));
++        assert!(!overlay_enabled_in(&config, "show_keyboard_layout_osd"));
++        assert!(osd_enabled_in(&config, "show_volume_osd"));
 +        let _ = fs::remove_dir_all(home);
 +    }
 +

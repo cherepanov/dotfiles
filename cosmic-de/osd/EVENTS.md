@@ -14,11 +14,13 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicOsd/v1/<key>
 
 Each file is one RON bool. A missing key stays shown. `false` hides that overlay. A present file that is not a RON bool hides that overlay and logs an error. The next event of that kind re-reads the file.
 
-Patched COSMIC Settings shows these keys under **Desktop → On-screen display**. That page is in `settings/patches/osd-visibility-settings.patch`.
+`show_overlays` is the master switch for every overlay pill. Missing or `true` keeps the per-overlay keys in charge. `false` hides every pill that has a `show_*_osd` key. The per-overlay files stay as stored, so turning the master back on restores the previous mix. Leave `cosmic-osd` running. That process also draws identify numbers, polkit, and the confirm dialogs.
+
+Patched COSMIC Settings shows these keys under **Desktop → On-screen display**. That page is in `settings/patches/osd-visibility-settings.patch`. **Show overlays** is the first toggler and writes `show_overlays`.
 
 ## Overlay pills
 
-These are the transient bottom-of-screen indicators. Patched `cosmic-osd` gates each one in `create_indicator`.
+These are the transient bottom-of-screen indicators. Patched `cosmic-osd` gates each one in `create_indicator`. A pill is shown when `show_overlays` allows it and that pill's own key allows it.
 
 | Event | What appears | Typical trigger | First sample | Config key |
 |-------|----------------|-----------------|--------------|------------|
@@ -33,13 +35,13 @@ These are the transient bottom-of-screen indicators. Patched `cosmic-osd` gates 
 
 Display brightness uses two internal forms: coarse panels (`max <= 20`) show 5% steps, finer panels show the exact percent. Both use `show_brightness_osd`.
 
-Speaker volume also plays `audio-volume-change` through PipeWire, throttled to 125 ms. Hiding `show_volume_osd` leaves that sound in place.
+Speaker volume also plays `audio-volume-change` through PipeWire, throttled to 125 ms. Hiding `show_volume_osd` or `show_overlays` leaves that sound in place. The sound setting is separate (`com.system76.CosmicAudio` in later COSMIC; stock 1.12 always plays it).
 
 A disabled overlay does not replace a pill that is already on screen.
 
 ## Always-on surfaces
 
-These stay visible even when every overlay key is `false`.
+These stay visible even when `show_overlays` is `false` or every overlay key is `false`.
 
 | Event | What appears | Typical trigger | CLI |
 |-------|----------------|-----------------|-----|
@@ -85,7 +87,7 @@ Pin both packages to the commits that match the installed PPA (`cosmic-osd` and 
 
 Then classify the surface:
 
-1. **Overlay pill.** Give it a `show_*_osd` key. In osd, map the new `Params` variant, or reuse a key when two variants are the same event (coarse and exact brightness share `show_brightness_osd`). Route the pill through `create_indicator`. Extend `visibility_keys_cover_toggleable_osds`. In Settings, add an `Overlay` variant, key, label, `ALL` entry, English ftl string, and extend `overlay_keys_cover_toggleable_osds`. Add a row to the overlay table above.
+1. **Overlay pill.** Give it a `show_*_osd` key. In osd, map the new `Params` variant, or reuse a key when two variants are the same event (coarse and exact brightness share `show_brightness_osd`). Route the pill through `create_indicator`. `Params::enabled()` already ANDs that key with `show_overlays`. Extend `visibility_keys_cover_toggleable_osds`. In Settings, add an `Overlay` variant, key, label, `ALL` entry, English ftl string, and extend `overlay_keys_cover_toggleable_osds`. Leave **Show overlays** as `descriptions[0]`; overlay labels sit at `slot() + 1`. Add a row to the overlay table above.
 2. **Dialog, identify numbers, or polkit.** Leave it always-on. Add a row to the always-on table. Do not add a Settings toggle.
 
 Run `make test` in `osd/` and `settings/`, then rebuild and reinstall both binaries. A missing key still means shown, so an overlay that lands before its Settings toggle stays visible.

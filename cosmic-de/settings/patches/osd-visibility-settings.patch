@@ -1,7 +1,8 @@
 Add a Desktop → On-screen display page that writes com.system76.CosmicOsd
 visibility keys. Toggles match patched cosmic-osd: a missing key stays on,
-false hides that overlay. Identify numbers, polkit, and power/headphone
-dialogs stay always-on and have no toggle.
+false hides that overlay. show_overlays is the master switch; turning it
+off leaves the per-overlay keys as stored. Identify numbers, polkit, and
+power/headphone dialogs stay always-on and have no toggle.
 
 Applies to pop-os/cosmic-settings 33991c1 (epoch-1.12.0 / installed PPA build).
 
@@ -44,10 +45,10 @@ index 0f7282f..e19e66c 100644
          {
 diff --git a/cosmic-settings/src/pages/desktop/on_screen_display.rs b/cosmic-settings/src/pages/desktop/on_screen_display.rs
 new file mode 100644
-index 0000000..24f2f80
+index 0000000..04b6e20
 --- /dev/null
 +++ b/cosmic-settings/src/pages/desktop/on_screen_display.rs
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,369 @@
 +// Copyright 2023 System76 <info@system76.com>
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -61,9 +62,10 @@ index 0000000..24f2f80
 +
 +const OSD_CONFIG: &str = "com.system76.CosmicOsd";
 +const OSD_CONFIG_VERSION: u64 = 1;
++const SHOW_OVERLAYS: &str = "show_overlays";
 +
-+/// Overlay pills that patched `cosmic-osd` can hide. Dialogs and identify
-+/// numbers stay always-on and have no toggle here.
++/// Overlay pills that cosmic-osd can hide. Dialogs and identify numbers stay
++/// always-on and have no toggle here.
 +#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 +pub enum Overlay {
 +    KeyboardLayout,
@@ -124,11 +126,13 @@ index 0000000..24f2f80
 +
 +#[derive(Clone, Copy, Debug)]
 +pub enum Message {
++    SetOverlays(bool),
 +    Set(Overlay, bool),
 +}
 +
 +pub struct Page {
 +    config: cosmic_config::Config,
++    show_overlays: bool,
 +    shown: [bool; Overlay::ALL.len()],
 +}
 +
@@ -167,6 +171,7 @@ index 0000000..24f2f80
 +    fn with_config(config: cosmic_config::Config) -> Self {
 +        let mut page = Self {
 +            config,
++            show_overlays: true,
 +            shown: [true; Overlay::ALL.len()],
 +        };
 +        page.reload();
@@ -174,6 +179,7 @@ index 0000000..24f2f80
 +    }
 +
 +    fn reload(&mut self) {
++        self.show_overlays = shown(&self.config, SHOW_OVERLAYS);
 +        for overlay in Overlay::ALL {
 +            self.shown[overlay.slot()] = shown(&self.config, overlay.key());
 +        }
@@ -185,6 +191,12 @@ index 0000000..24f2f80
 +
 +    pub fn update(&mut self, message: Message) -> cosmic::iced::Task<crate::app::Message> {
 +        match message {
++            Message::SetOverlays(value) => {
++                if let Err(err) = self.config.set(SHOW_OVERLAYS, value) {
++                    error!(?err, "Failed to set config '{SHOW_OVERLAYS}'");
++                }
++                self.reload();
++            }
 +            Message::Set(overlay, value) => {
 +                if let Err(err) = self.config.set(overlay.key(), value) {
 +                    error!(?err, "Failed to set config '{}'", overlay.key());
@@ -196,8 +208,8 @@ index 0000000..24f2f80
 +    }
 +}
 +
-+/// Same rule as patched cosmic-osd: missing key stays shown; a present key
-+/// that is not a RON bool hides that overlay.
++/// Same rule as cosmic-osd: missing key stays shown; a present key that is
++/// not a RON bool hides that overlay.
 +fn shown(config: &cosmic_config::Config, key: &str) -> bool {
 +    match config.get::<bool>(key) {
 +        Ok(value) => value,
@@ -211,6 +223,7 @@ index 0000000..24f2f80
 +
 +fn overlays() -> Section<crate::pages::Message> {
 +    let mut descriptions = Slab::new();
++    descriptions.insert(fl!("on-screen-display", "show-overlays"));
 +    for overlay in Overlay::ALL {
 +        descriptions.insert(overlay.label());
 +    }
@@ -220,8 +233,18 @@ index 0000000..24f2f80
 +        .descriptions(descriptions)
 +        .view::<Page>(move |_binder, page, section| {
 +            let mut list = settings::section().title(&section.title);
++            let show_overlays = section
++                .descriptions
++                .iter()
++                .next()
++                .map(|(_, text)| text.as_str())
++                .unwrap_or("");
++            list = list.add(
++                settings::item::builder(show_overlays)
++                    .toggler(page.show_overlays, Message::SetOverlays),
++            );
 +            for overlay in Overlay::ALL {
-+                let label = &section.descriptions[overlay.slot()];
++                let label = &section.descriptions[overlay.slot() + 1];
 +                list = list.add(
 +                    settings::item::builder(label).toggler(page.shown(overlay), move |value| {
 +                        Message::Set(overlay, value)
@@ -295,6 +318,10 @@ index 0000000..24f2f80
 +        for overlay in Overlay::ALL {
 +            assert_eq!(Overlay::ALL[overlay.slot()], overlay);
 +        }
++        let section = overlays();
++        for overlay in Overlay::ALL {
++            assert_eq!(section.descriptions[overlay.slot() + 1], overlay.label());
++        }
 +    }
 +
 +    #[test]
@@ -302,6 +329,24 @@ index 0000000..24f2f80
 +        let home = temp_home();
 +        let config = osd_config_at(&home);
 +        assert!(shown(&config, Overlay::KeyboardLayout.key()));
++        assert!(shown(&config, SHOW_OVERLAYS));
++        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn master_toggle_writes_show_overlays_and_keeps_overlay_keys() {
++        let home = temp_home();
++        let mut page = page_at(&home);
++        assert!(page.show_overlays);
++        let _ = page.update(Message::Set(Overlay::Volume, false));
++        let _ = page.update(Message::SetOverlays(false));
++        assert!(!page.show_overlays);
++        assert!(!page.shown(Overlay::Volume));
++        assert!(page.shown(Overlay::Brightness));
++        assert_eq!(key_text(&page.config, SHOW_OVERLAYS).trim(), "false");
++        let _ = page.update(Message::SetOverlays(true));
++        assert!(page.show_overlays);
++        assert!(!page.shown(Overlay::Volume));
 +        let _ = fs::remove_dir_all(home);
 +    }
 +
@@ -358,7 +403,12 @@ index 0000000..24f2f80
 +    #[test]
 +    fn overlay_labels_are_searchable() {
 +        let section = overlays();
-+        assert_eq!(section.descriptions.len(), Overlay::ALL.len());
++        assert_eq!(section.descriptions.len(), Overlay::ALL.len() + 1);
++        let master = fl!("on-screen-display", "show-overlays");
++        assert!(
++            section.descriptions.iter().any(|(_, text)| text == &master),
++            "missing search text for {master}"
++        );
 +        for overlay in Overlay::ALL {
 +            let label = overlay.label();
 +            assert!(
@@ -381,10 +431,10 @@ index 0df7d58..e100b6e 100644
      DesktopWorkspaces(desktop::workspaces::Message),
      #[cfg(feature = "page-display")]
 diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
-index 59f94c5..4d2c421 100644
+index 59f94c5..2327760 100644
 --- a/i18n/en/cosmic_settings.ftl
 +++ b/i18n/en/cosmic_settings.ftl
-@@ -470,6 +470,19 @@ interface-font = System font
+@@ -470,6 +470,20 @@ interface-font = System font
  monospace-font = Monospace font
  shadow-and-corners = Window shadow and corners
  
@@ -392,6 +442,7 @@ index 59f94c5..4d2c421 100644
 +
 +on-screen-display = On-screen display
 +    .description = Overlay popups for layout, volume, brightness, and similar events
++    .show-overlays = Show overlays
 +    .keyboard-layout = Keyboard layout
 +    .volume = Speaker volume
 +    .source-volume = Microphone volume
