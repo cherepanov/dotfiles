@@ -7,7 +7,8 @@
 #   make install      # release build and install to ~/.local/bin
 
 OSD_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-BUILD_DIR ?= $(OSD_DIR)/build
+CACHE_DIR := $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)
+BUILD_DIR ?= $(CACHE_DIR)/cosmic-de/osd
 PATCH_DIR := $(OSD_DIR)/patches
 REPO_URL ?= https://github.com/pop-os/cosmic-osd.git
 COSMIC_OSD_REV ?= 3d8f746
@@ -20,7 +21,7 @@ TARGET_BIN := $(LOCAL_BIN)/cosmic-osd
 .PHONY: help prepare build release test test-bin run prompt install restore wait-osd clean
 
 help:
-	@echo "make prepare  - clone $(COSMIC_OSD_REV) into build/ and apply patches/"
+	@echo "make prepare  - clone $(COSMIC_OSD_REV) into $(BUILD_DIR) and apply patches/"
 	@echo "make build    - debug build of the patched tree"
 	@echo "make release  - release build of the patched tree"
 	@echo "make test     - run patched cosmic-osd unit tests"
@@ -28,9 +29,10 @@ help:
 	@echo "make prompt   - pkexec /bin/true  (needs the test OSD running)"
 	@echo "make install  - build release binary and install it to $(TARGET_BIN)"
 	@echo "make restore  - stop cosmic-osd so cosmic-session can restart it from PATH"
-	@echo "make clean    - remove build/"
+	@echo "make clean    - remove $(BUILD_DIR)"
 
 prepare:
+	@mkdir -p "$(dir $(BUILD_DIR))"
 	@if [ ! -d "$(BUILD_DIR)/.git" ]; then git clone "$(REPO_URL)" "$(BUILD_DIR)"; fi
 	cd "$(BUILD_DIR)" && git checkout --detach "$(COSMIC_OSD_REV)" && git reset --hard "$(COSMIC_OSD_REV)" && git clean -fd
 	@for patch in "$(PATCH_DIR)"/*.patch; do \

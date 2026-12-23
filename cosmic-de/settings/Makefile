@@ -5,7 +5,8 @@
 #   make install      # release build and install to ~/.local/bin
 
 SETTINGS_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-BUILD_DIR ?= $(SETTINGS_DIR)/build
+CACHE_DIR := $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)
+BUILD_DIR ?= $(CACHE_DIR)/cosmic-de/settings
 PATCH_DIR := $(SETTINGS_DIR)/patches
 REPO_URL ?= https://github.com/pop-os/cosmic-settings.git
 COSMIC_SETTINGS_REV ?= 33991c1
@@ -17,15 +18,16 @@ TARGET_BIN := $(LOCAL_BIN)/cosmic-settings
 .PHONY: help prepare build release test test-bin install restore clean
 
 help:
-	@echo "make prepare  - clone $(COSMIC_SETTINGS_REV) into build/ and apply patches/"
+	@echo "make prepare  - clone $(COSMIC_SETTINGS_REV) into $(BUILD_DIR) and apply patches/"
 	@echo "make build    - debug build of the patched tree"
 	@echo "make release  - release build of the patched tree"
 	@echo "make test     - run patched on-screen-display unit tests"
 	@echo "make install  - build release binary and install it to $(TARGET_BIN)"
 	@echo "make restore  - stop cosmic-settings so it can be opened again"
-	@echo "make clean    - remove build/"
+	@echo "make clean    - remove $(BUILD_DIR)"
 
 prepare:
+	@mkdir -p "$(dir $(BUILD_DIR))"
 	@if [ ! -d "$(BUILD_DIR)/.git" ]; then git clone "$(REPO_URL)" "$(BUILD_DIR)"; fi
 	cd "$(BUILD_DIR)" && git checkout --detach "$(COSMIC_SETTINGS_REV)" && git reset --hard "$(COSMIC_SETTINGS_REV)" && git clean -fd
 	@for patch in "$(PATCH_DIR)"/*.patch; do \

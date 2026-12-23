@@ -52,7 +52,7 @@ Then: **COSMIC Settings → Desktop → Panel → Configure Panel Applets → ad
 
 ## Patched cosmic-osd
 
-`osd/osd.sh install` clones pop-os/cosmic-osd, checks out `3d8f746` (override with `COSMIC_OSD_REV`), applies every `osd/patches/*.patch`, runs the unit tests, builds, and installs the binary to `~/.local/bin/cosmic-osd`. Session PATH finds that override before `/usr/bin/cosmic-osd`. If `show_keyboard_layout_osd` is missing, install also copies the published `false` key. Review the patches, then run it yourself. `osd/osd.sh revert` removes the `~/.local/bin` override.
+`osd/osd.sh install` clones pop-os/cosmic-osd into `/tmp/cosmic-osd-build`, checks out `3d8f746` (override with `COSMIC_OSD_REV`), applies every `osd/patches/*.patch`, runs the unit tests, builds, and installs the binary to `~/.local/bin/cosmic-osd`. Session PATH finds that override before `/usr/bin/cosmic-osd`. If `show_keyboard_layout_osd` is missing, install also copies the published `false` key. Review the patches, then run it yourself. `osd/osd.sh revert` removes the `~/.local/bin` override. The Makefile keeps its clone in `${XDG_CACHE_HOME:-$HOME/.cache}/cosmic-de/osd`.
 
 ```bash
 ~/dotfiles/cosmic-de/osd/osd.sh install
@@ -96,7 +96,7 @@ Full event list, including dialogs that stay on and the checklist for a new even
 
 ## Patched cosmic-settings
 
-`settings/Makefile` clones pop-os/cosmic-settings at `33991c1` (override with `COSMIC_SETTINGS_REV`), applies `settings/patches/*.patch`, runs the on-screen-display tests, and installs the binary to `~/.local/bin/cosmic-settings`. Review the patch, then install it yourself. Build packages match `debian/control`, including `libdav1d-dev`. The Makefile calls cargo directly.
+`settings/Makefile` clones pop-os/cosmic-settings at `33991c1` (override with `COSMIC_SETTINGS_REV`) into `${XDG_CACHE_HOME:-$HOME/.cache}/cosmic-de/settings`, applies `settings/patches/*.patch`, runs the on-screen-display tests, and installs the binary to `~/.local/bin/cosmic-settings`. Review the patch, then install it yourself. Build packages match `debian/control`, including `libdav1d-dev`. The Makefile calls cargo directly.
 
 ```bash
 sudo apt-get install -y git build-essential pkg-config clang lld \
