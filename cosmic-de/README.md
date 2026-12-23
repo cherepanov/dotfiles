@@ -16,7 +16,7 @@ COSMIC desktop customs not covered by `bin/` lid-suspend / tb-wakeup. Not instal
 | `tpm-keyring-unlock.md` | Guide for those scripts (not installed by `install.sh`) |
 | `osd/osd.sh` | Build and install a patched `cosmic-osd` to `~/.local/bin` |
 | `osd/Makefile` | Patch, debug-test, and release-install a patched `cosmic-osd` |
-| `osd/patches/` | Diffs applied on `3d8f746` (`epoch-1.12.0`, matches the installed PPA build) |
+| `osd/patches/` | Diffs applied on `c8d86ac` (current `cosmic-osd` master; installed PPA is still `3d8f746`) |
 | `osd/config/show_keyboard_layout_osd` | User cosmic-config value that turns the layout-switch OSD off |
 | `AGENTS.md` | Agent rules for patch edits: compile-check, no new warnings, review gate |
 | `osd/EVENTS.md` | Every `cosmic-osd` overlay, dialog, CLI command, and visibility key |
@@ -53,7 +53,7 @@ Then: **COSMIC Settings → Desktop → Panel → Configure Panel Applets → ad
 
 ## Patched cosmic-osd
 
-`osd/osd.sh install` clones pop-os/cosmic-osd into `/tmp/cosmic-osd-build`, checks out `3d8f746` (override with `COSMIC_OSD_REV`), applies every `osd/patches/*.patch`, runs the unit tests, builds, and installs the binary to `~/.local/bin/cosmic-osd`. Session PATH finds that override before `/usr/bin/cosmic-osd`. If `show_keyboard_layout_osd` is missing, install also copies the published `false` key. Review the patches, then run it yourself. `osd/osd.sh revert` removes the `~/.local/bin` override. The Makefile keeps its clone in `${XDG_CACHE_HOME:-$HOME/.cache}/cosmic-de/osd`.
+`osd/osd.sh install` clones pop-os/cosmic-osd into `/tmp/cosmic-osd-build`, checks out `c8d86ac` (override with `COSMIC_OSD_REV`), applies every `osd/patches/*.patch`, runs the unit tests, builds, and installs the binary to `~/.local/bin/cosmic-osd`. Session PATH finds that override before `/usr/bin/cosmic-osd`. If `show_keyboard_layout_osd` is missing, install also copies the published `false` key. Review the patches, then run it yourself. `osd/osd.sh revert` removes the `~/.local/bin` override. The Makefile keeps its clone in `${XDG_CACHE_HOME:-$HOME/.cache}/cosmic-de/osd`.
 
 ```bash
 ~/dotfiles/cosmic-de/osd/osd.sh install
@@ -81,8 +81,8 @@ make install
 
 | Patch | Why |
 |-------|-----|
-| `fingerprint-polkit.patch` | Polkit dialog shows PAM finger prompts and match failures, and hides the password field until `pam_fprintd` finishes. The finger message and the password field share one slot, so the dialog height stays put. Upstream stores those strings and never draws them, so the dialog looks password-only. |
-| `osd-visibility.patch` | Each overlay reads a bool under `com.system76.CosmicOsd` `v1`. Missing keys stay shown. A present key that is not a RON bool hides that OSD. `show_overlays=false` hides every overlay pill and leaves the per-overlay keys as stored. |
+| `fingerprint-polkit.patch` | Polkit dialog shows PAM finger prompts and match failures, and hides the password field until `pam_fprintd` finishes. The finger slot is at least as tall as the password field and grows when the finger message is taller. A failed password conversation keeps the password field until the next finger prompt. Upstream stores those strings and never draws them, so the dialog looks password-only. |
+| `osd-visibility.patch` | Each overlay reads a bool under `com.system76.CosmicOsd` `v1`. A watch keeps those keys in memory. If the watch is down, the next overlay event re-reads the file. Missing keys stay shown. A present key that is not a RON bool hides that OSD. `show_overlays=false` hides every overlay pill and leaves the per-overlay keys as stored. |
 
 Install copies `osd/config/show_keyboard_layout_osd` when that user key is absent. To turn the layout OSD back on, or to flip another popup:
 
@@ -91,7 +91,7 @@ mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicOsd/v1"
 printf 'true\n' > "${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicOsd/v1/show_keyboard_layout_osd"
 ```
 
-The file is one RON bool. `false` hides that popup; delete the file or write `true` to show it again. The next popup of that kind re-reads the file.
+The file is one RON bool. `false` hides that popup; delete the file or write `true` to show it again. The watch picks up the edit. If the watch is down, the next popup of that kind re-reads the file.
 
 To hide every overlay pill at once, without stopping `cosmic-osd`:
 
@@ -190,7 +190,7 @@ cp -a ~/dotfiles/cosmic-de/shortcuts/custom \
 6. **`intel-lpmd`** is optional system package docs only — no installer here.
 7. **TPM keyring unlock** needs Secure Boot and a signed kernel. Answering yes to the upstream "3 times" prompt removes fingerprint from `common-auth`. See `tpm-keyring-unlock.md`.
 8. **cosmic-switch-less** (Alt+Tab overlay) lives under `~/opt/cosmic-switch-less-*` + `~/.local/bin`; third-party binary, not vendored.
-9. **Patched cosmic-osd** pins `3d8f746`. **Patched cosmic-settings** pins `33991c1`. Both install to `~/.local/bin`. A later PPA bump needs both patches rebased; the new-event checklist is in `osd/EVENTS.md`. osd install writes `show_keyboard_layout_osd=false` only when that key is missing.
+9. **Patched cosmic-osd** pins `c8d86ac`. **Patched cosmic-settings** pins `33991c1`. Both install to `~/.local/bin`. The installed PPA `cosmic-osd` is still `3d8f746`; the local override is built from current master so the fingerprint patch keeps the later polkit fixes. A later upstream bump needs the matching patches rebased; the new-event checklist is in `osd/EVENTS.md`. osd install writes `show_keyboard_layout_osd=false` only when that key is missing.
 
 ## Dropped vs home
 

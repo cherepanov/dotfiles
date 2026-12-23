@@ -1,6 +1,6 @@
 # cosmic-osd events
 
-`cosmic-osd` is the COSMIC session process for overlay pills, confirm dialogs, and the polkit prompt. This inventory matches pop-os/cosmic-osd `3d8f746` (`epoch-1.12.0`) plus the patches in `osd/patches/`.
+`cosmic-osd` is the COSMIC session process for overlay pills, confirm dialogs, and the polkit prompt. This inventory matches pop-os/cosmic-osd `c8d86ac` plus the patches in `osd/patches/`. The installed PPA build is still `3d8f746`.
 
 The process is started by `cosmic-session`. CLI subcommands talk to the already running instance.
 
@@ -12,7 +12,7 @@ Patched `cosmic-osd` reads bools from:
 ${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicOsd/v1/<key>
 ```
 
-Each file is one RON bool. A missing key stays shown. `false` hides that overlay. A present file that is not a RON bool hides that overlay and logs an error. The next event of that kind re-reads the file.
+Each file is one RON bool. A missing key stays shown. `false` hides that overlay. A present file that is not a RON bool hides that overlay and logs an error. A watch keeps the keys in memory. If the watch is down, or a key has not been read yet, the next event of that kind re-reads the file.
 
 `show_overlays` is the master switch for every overlay pill. Missing or `true` keeps the per-overlay keys in charge. `false` hides every pill that has a `show_*_osd` key. The per-overlay files stay as stored, so turning the master back on restores the previous mix. Leave `cosmic-osd` running. That process also draws identify numbers, polkit, and the confirm dialogs.
 
@@ -83,7 +83,7 @@ Desktop notifications, the panel Input Sources label, the audio applet, and the 
 
 ## When a new event appears
 
-Pin both packages to the commits that match the installed PPA (`cosmic-osd` and `cosmic-settings`). Rebase `osd/patches/` and `settings/patches/`. The osd `Params::visibility_key` match and the Settings `Overlay` matches fail to compile if a case is missing.
+Pin `cosmic-osd` to the commit the patches were rebased onto, and pin `cosmic-settings` to the commit that matches the installed PPA. Rebase `osd/patches/` and `settings/patches/`. The osd `Params::visibility_key` match and the Settings `Overlay` matches fail to compile if a case is missing.
 
 Then classify the surface:
 

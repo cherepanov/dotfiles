@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Installed PPA build: cosmic-osd 1.12.0~3d8f746~s (epoch-1.12.0).
-COSMIC_OSD_REV="${COSMIC_OSD_REV:-3d8f746}"
+# Patch base: pop-os/cosmic-osd c8d86ac. Installed PPA build is still 1.12.0~3d8f746~s.
+COSMIC_OSD_REV="${COSMIC_OSD_REV:-c8d86ac}"
 REPO_URL="https://github.com/pop-os/cosmic-osd.git"
 BUILD_DIR="/tmp/cosmic-osd-build"
 TARGET_BIN="${HOME}/.local/bin/cosmic-osd"

@@ -6,13 +6,24 @@ a RON bool hides that OSD. show_overlays=false hides every overlay pill
 and leaves the per-overlay keys as stored. Identify-display numbers,
 polkit, and logout/restart/shutdown timers are not gated.
 
-Applies to pop-os/cosmic-osd 3d8f746 (epoch-1.12.0 / installed PPA build).
+A Config::watch keeps the keys in memory. If the watch is down, or a key
+is not cached yet, the next overlay event re-reads that file.
+
+Applies to pop-os/cosmic-osd c8d86ac.
 
 diff --git a/src/components/app.rs b/src/components/app.rs
-index 9a02518..4fcf0a6 100644
+index 9a02518..3f8dd28 100644
 --- a/src/components/app.rs
 +++ b/src/components/app.rs
-@@ -295,6 +295,9 @@ impl App {
+@@ -224,6 +224,7 @@ pub enum Msg {
+     OutputRemoved(WlOutput),
+     CompConfig(Box<CosmicCompConfig>),
+     KeyboardLayout(keyboard_layout::Event),
++    OsdConfig,
+ }
+ 
+ enum Surface {
+@@ -295,6 +296,9 @@ impl App {
      }
  
      fn create_indicator(&mut self, params: osd_indicator::Params) -> cosmic::app::Task<Msg> {
@@ -22,7 +33,7 @@ index 9a02518..4fcf0a6 100644
          if let Some((_id, state)) = &mut self.indicator {
              state
                  .replace_params(params)
-@@ -966,23 +969,11 @@ impl cosmic::Application for App {
+@@ -966,23 +970,13 @@ impl cosmic::Application for App {
                  self.create_indicator(osd_indicator::Params::TouchpadEnabled(enabled))
              }
              Msg::Display(enabled) => {
@@ -43,18 +54,41 @@ index 9a02518..4fcf0a6 100644
 -                }
 -                cmds.push(cmd);
 -                iced::Task::batch(cmds)
++                // Same pill surface as the other overlays, so the visibility
++                // key can hide it and a later overlay can replace it in place.
 +                self.create_indicator(osd_indicator::Params::DisplayToggle(enabled))
              }
              Msg::OutputInfo(output, name) => {
                  if self.wayland_connection.is_none() {
+@@ -1259,6 +1253,7 @@ impl cosmic::Application for App {
+                 self.keyboard_layout_group = Some(group);
+                 task
+             }
++            Msg::OsdConfig => Task::none(),
+         }
+     }
+ 
+@@ -1266,6 +1261,7 @@ impl cosmic::Application for App {
+         let mut subscriptions = Vec::new();
+ 
+         subscriptions.push(dbus::subscription().map(Msg::DBus));
++        subscriptions.push(crate::config::watch_subscription().map(|()| Msg::OsdConfig));
+ 
+         if let Some(connection) = self.system_connection.clone() {
+             subscriptions.push(polkit_agent::subscription(connection).map(Msg::PolkitAgent));
 diff --git a/src/components/osd_indicator.rs b/src/components/osd_indicator.rs
-index 47a9233..f36d5ce 100644
+index 47a9233..7d15342 100644
 --- a/src/components/osd_indicator.rs
 +++ b/src/components/osd_indicator.rs
-@@ -37,6 +37,28 @@ pub enum Params {
+@@ -37,6 +37,33 @@ pub enum Params {
  }
  
  impl Params {
++    /// `com.system76.CosmicOsd` key for this pill.
++    ///
++    /// These names are the contract with COSMIC Settings. Settings keeps its
++    /// own copy of the same strings. There is no shared crate. A missing key
++    /// stays shown. `DisplayNumber` returns `None` and stays always on.
 +    fn visibility_key(&self) -> Option<&'static str> {
 +        match self {
 +            Self::DisplayBrightness(_) | Self::DisplayBrightnessExact(_) => {
@@ -80,7 +114,7 @@ index 47a9233..f36d5ce 100644
      fn icon_name(&self) -> &'static str {
          match self {
              Self::DisplayBrightness(_) | Self::DisplayBrightnessExact(_) => {
-@@ -457,3 +479,55 @@ impl State {
+@@ -457,3 +484,55 @@ impl State {
          }
      }
  }
@@ -137,13 +171,16 @@ index 47a9233..f36d5ce 100644
 +    }
 +}
 diff --git a/src/config.rs b/src/config.rs
-index 6bee242..ea6ce85 100644
+index 6bee242..0bf28f9 100644
 --- a/src/config.rs
 +++ b/src/config.rs
-@@ -1,8 +1,12 @@
+@@ -1,8 +1,15 @@
++use cosmic::iced::futures::{SinkExt, StreamExt};
  use cosmic_config::{Config, ConfigGet};
++use std::collections::HashMap;
 +#[cfg(test)]
 +use std::path::Path;
++use std::sync::{LazyLock, Mutex};
  
  const AUDIO_CONFIG: &str = "com.system76.CosmicAudio";
  const AMPLIFICATION_SINK: &str = "amplification_sink";
@@ -153,19 +190,61 @@ index 6bee242..ea6ce85 100644
  
  pub fn amplification_sink() -> bool {
      Config::new(AUDIO_CONFIG, 1)
-@@ -17,3 +21,111 @@ pub fn amplification_source() -> bool {
+@@ -17,3 +24,207 @@ pub fn amplification_source() -> bool {
          .and_then(|config| config.get::<bool>(AMPLIFICATION_SOURCE).ok())
          .unwrap_or(false)
  }
 +
++/// Master switch. Same `com.system76.CosmicOsd` key name as COSMIC Settings.
 +const SHOW_OVERLAYS: &str = "show_overlays";
 +
++static OVERLAY_CACHE: LazyLock<Mutex<OverlayCache>> =
++    LazyLock::new(|| Mutex::new(OverlayCache::default()));
++
++#[derive(Default)]
++struct OverlayCache {
++    watch_active: bool,
++    config: Option<Config>,
++    show_overlays: Option<bool>,
++    keys: HashMap<String, bool>,
++}
++
++fn overlay_cache() -> std::sync::MutexGuard<'static, OverlayCache> {
++    OVERLAY_CACHE
++        .lock()
++        .unwrap_or_else(|poison| poison.into_inner())
++}
++
++fn refresh_cache(cache: &mut OverlayCache, config: &Config) {
++    cache.show_overlays = Some(key_enabled_in(config, SHOW_OVERLAYS));
++    let keys: Vec<String> = cache.keys.keys().cloned().collect();
++    for key in keys {
++        let shown = key_enabled_in(config, &key);
++        cache.keys.insert(key, shown);
++    }
++}
++
 +/// `show_overlays` hides every overlay pill. Per-overlay keys stay as stored.
-+/// Each check re-reads the files, so a key edited on disk applies on the next
-+/// overlay event.
-+/// ponytail: no cache. A Config::watch could keep the keys in memory and skip
-+/// these reads; a missed watch would then need a fallback re-read.
++/// A live watch serves the cached keys. If the watch is down, or a key is not
++/// cached yet, the check re-reads that file.
 +pub fn overlay_enabled(key: &str) -> bool {
++    {
++        let mut cache = overlay_cache();
++        if cache.watch_active {
++            if let Some(config) = cache.config.clone() {
++                let show_overlays = cache
++                    .show_overlays
++                    .unwrap_or_else(|| key_enabled_in(&config, SHOW_OVERLAYS));
++                cache.show_overlays = Some(show_overlays);
++                let cached = cache.keys.get(key).copied();
++                let shown = cached_key(true, cached, || key_enabled_in(&config, key));
++                if cached.is_none() {
++                    cache.keys.insert(key.to_string(), shown);
++                }
++                return show_overlays && shown;
++            }
++        }
++    }
 +    match Config::new(OSD_CONFIG, OSD_CONFIG_VERSION) {
 +        Ok(config) => overlay_enabled_in(&config, key),
 +        Err(why) => {
@@ -173,6 +252,44 @@ index 6bee242..ea6ce85 100644
 +            true
 +        }
 +    }
++}
++
++/// Keep CosmicOsd keys in memory. The watcher lives for the process lifetime.
++pub fn watch_subscription() -> cosmic::iced::Subscription<()> {
++    cosmic::iced::Subscription::run(|| {
++        cosmic::iced::stream::channel(
++            4,
++            |mut output: futures::channel::mpsc::Sender<()>| async move {
++                let Ok(config) = Config::new(OSD_CONFIG, OSD_CONFIG_VERSION) else {
++                    std::future::pending::<()>().await;
++                    return;
++                };
++                {
++                    let mut cache = overlay_cache();
++                    cache.config = Some(config.clone());
++                    refresh_cache(&mut cache, &config);
++                }
++                let (tx, mut rx) = futures::channel::mpsc::unbounded();
++                let Ok(_watcher) = config.watch(move |_config, _keys| {
++                    let _ = tx.unbounded_send(());
++                }) else {
++                    overlay_cache().watch_active = false;
++                    std::future::pending::<()>().await;
++                    return;
++                };
++                overlay_cache().watch_active = true;
++                while rx.next().await.is_some() {
++                    if let Some(config) = overlay_cache().config.clone() {
++                        refresh_cache(&mut overlay_cache(), &config);
++                    }
++                    if output.send(()).await.is_err() {
++                        break;
++                    }
++                }
++                overlay_cache().watch_active = false;
++            },
++        )
++    })
 +}
 +
 +fn overlay_enabled_in(config: &Config, key: &str) -> bool {
@@ -263,5 +380,21 @@ index 6bee242..ea6ce85 100644
 +        write_key(&config, "show_keyboard_layout_osd", "False\n");
 +        assert!(!key_enabled_in(&config, "show_keyboard_layout_osd"));
 +        let _ = fs::remove_dir_all(home);
++    }
++
++    #[test]
++    fn inactive_watch_falls_back_to_a_disk_read() {
++        assert!(cached_key(false, Some(false), || true));
++        assert!(!cached_key(true, Some(false), || true));
++        assert!(cached_key(true, None, || true));
++    }
++}
++
++/// Use the watched value when it is present. Otherwise re-read.
++fn cached_key(watch_active: bool, cached: Option<bool>, read: impl FnOnce() -> bool) -> bool {
++    if watch_active {
++        cached.unwrap_or_else(read)
++    } else {
++        read()
 +    }
 +}

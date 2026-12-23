@@ -5,14 +5,16 @@ but view() never rendered that field. Keep info and error separate so a
 failed match stays visible after pam_fprintd immediately re-arms the reader.
 Hide the password field until PAM asks for a password, matching the lock
 screen: the finger prompt is the only control while the reader is armed.
-Keep one slot the measured height of the password field for either the finger
-message or the input, so the dialog does not resize when that text appears.
-A failed fingerprint conversation does not count as a password retry.
+The finger slot is at least as tall as the password field and grows when
+the finger message is taller. A failed password conversation keeps the
+password field until the next finger prompt. A failed fingerprint
+conversation does not count as a password retry.
 
-Applies to pop-os/cosmic-osd 3d8f746 (epoch-1.12.0 / installed PPA build).
+Rebased onto pop-os/cosmic-osd c8d86ac. Keeps the upstream re-prompt and
+compositor-close cancel already on that commit.
 
 diff --git a/src/components/polkit_dialog.rs b/src/components/polkit_dialog.rs
-index a91144f..a046bc3 100644
+index dbb4803..166a11b 100644
 --- a/src/components/polkit_dialog.rs
 +++ b/src/components/polkit_dialog.rs
 @@ -50,8 +50,10 @@ pub struct State {
@@ -37,7 +39,7 @@ index a91144f..a046bc3 100644
                  password_label: String::new(),
                  echo: false,
                  text_input_id,
-@@ -133,27 +137,44 @@ impl State {
+@@ -134,36 +138,56 @@ impl State {
                  polkit_agent_helper::Event::Request(s, echo) => {
                      self.password_label = s;
                      self.echo = echo;
@@ -45,6 +47,15 @@ index a91144f..a046bc3 100644
 +                    self.password_prompt = true;
 +                    self.error = None;
 +                    self.message = None;
+                     // PAM modules like pam_systemd_home re-prompt within the same
+                     // conversation after a wrong password instead of failing.
+                     if !self.sensitive {
+                         self.retries += 1;
+                         self.sensitive = true;
+                         self.password.clear();
+-                        let cmd = widget::text_input::focus(self.text_input_id.clone());
+-                        return (Some(self), cmd);
+                     }
 +                    let cmd = widget::text_input::focus(self.text_input_id.clone());
 +                    return (Some(self), cmd);
                  }
@@ -53,8 +64,10 @@ index a91144f..a046bc3 100644
 +                    self.error = Some(s);
                  }
                  polkit_agent_helper::Event::ShowDebug(s) => {
-+                    // Keep the previous error: pam_fprintd follows a failed
-+                    // match with the next finger prompt immediately.
++                    // A finger prompt starts the reader again. Keep the previous
++                    // error: pam_fprintd follows a failed match with the next
++                    // finger prompt immediately.
++                    self.password_prompt = false;
                      self.message = Some(s);
                  }
                  polkit_agent_helper::Event::Complete(success) => {
@@ -69,8 +82,11 @@ index a91144f..a046bc3 100644
                          self.sensitive = true;
                          self.responder = None;
                          self.password.clear();
-+                        self.password_prompt = false;
-+                        self.message = None;
++                        // Keep the password field after a failed password
++                        // conversation. The next ShowDebug returns to the reader.
++                        if !self.password_prompt {
++                            self.message = None;
++                        }
 +                        // Keep the PAM error until the next Request or ShowError.
                          let cmd = widget::text_input::focus(self.text_input_id.clone());
                          return (Some(self), cmd);
@@ -84,7 +100,7 @@ index a91144f..a046bc3 100644
                  self.sensitive = false; // TODO: show spinner?
                  if let Some(responder) = self.responder.clone() {
                      let password = self.password.clone();
-@@ -203,7 +224,7 @@ impl State {
+@@ -213,7 +237,7 @@ impl State {
          };
          let mut cancel_button = widget::button::standard(&self.msg_cancel).on_press(Msg::Cancel);
          let mut authenticate_button = widget::button::suggested(&self.msg_authenticate);
@@ -93,7 +109,7 @@ index a91144f..a046bc3 100644
              password_input = password_input.on_input(Msg::Password);
  
              if self.responder.is_some() {
-@@ -211,13 +232,29 @@ impl State {
+@@ -221,13 +245,29 @@ impl State {
                  authenticate_button = authenticate_button.on_press(Msg::Authenticate);
              }
          }
@@ -128,7 +144,7 @@ index a91144f..a046bc3 100644
                      .into(),
              );
          } else {
-@@ -258,3 +295,173 @@ impl State {
+@@ -268,3 +308,193 @@ impl State {
          ])
      }
  }
@@ -140,8 +156,8 @@ index a91144f..a046bc3 100644
 +    }
 +}
 +
-+/// Finger prompt sized from a real password field. The field is laid out and
-+/// not drawn, so the slot matches the input height without showing the input.
++/// Finger prompt and password field share one slot. The hidden password field
++/// sets the minimum height. A taller finger message grows the slot.
 +fn password_slot<'a>(
 +    sizer: impl Into<cosmic::Element<'a, Msg>>,
 +    content: impl Into<cosmic::Element<'a, Msg>>,
@@ -159,7 +175,10 @@ index a91144f..a046bc3 100644
 +
 +impl widget::Widget<Msg, cosmic::Theme, cosmic::Renderer> for PasswordSlot<'_> {
 +    fn size(&self) -> iced::Size<iced::Length> {
-+        self.sizer.as_widget().size()
++        iced::Size {
++            width: self.sizer.as_widget().size().width,
++            height: iced::Length::Shrink,
++        }
 +    }
 +
 +    fn children(&self) -> Vec<iced::core::widget::Tree> {
@@ -183,16 +202,16 @@ index a91144f..a046bc3 100644
 +            .sizer
 +            .as_widget_mut()
 +            .layout(&mut tree.children[0], renderer, limits);
-+        let slot = sizer.size();
-+        let content = self
-+            .content
-+            .as_widget_mut()
-+            .layout(
-+                &mut tree.children[1],
-+                renderer,
-+                &iced::core::layout::Limits::new(iced::Size::ZERO, slot),
-+            )
-+            .align(iced::Alignment::Start, iced::Alignment::Center, slot);
++        let content = self.content.as_widget_mut().layout(
++            &mut tree.children[1],
++            renderer,
++            &iced::core::layout::Limits::new(
++                iced::Size::ZERO,
++                iced::Size::new(sizer.size().width, limits.max().height),
++            ),
++        );
++        let slot = slot_size(sizer.size(), content.size());
++        let content = content.align(iced::Alignment::Start, iced::Alignment::Center, slot);
 +        iced::core::layout::Node::with_children(slot, vec![sizer, content])
 +    }
 +
@@ -271,6 +290,13 @@ index a91144f..a046bc3 100644
 +    }
 +}
 +
++fn slot_size(password: iced::Size, finger: iced::Size) -> iced::Size {
++    iced::Size::new(
++        password.width.max(finger.width),
++        password.height.max(finger.height),
++    )
++}
++
 +/// Count a failed conversation only when PAM had asked for a password.
 +fn password_retries_after_failure(retries: u32, password_prompt: bool) -> u32 {
 +    if password_prompt {
@@ -300,5 +326,15 @@ index a91144f..a046bc3 100644
 +        assert_eq!(password_retries_after_failure(0, true), 1);
 +        assert!(show_invalid_password(1, false));
 +        assert!(!show_invalid_password(1, true));
++    }
++
++    #[test]
++    fn finger_slot_grows_to_the_taller_field() {
++        let password = iced::Size::new(200.0, 32.0);
++        let short = iced::Size::new(180.0, 20.0);
++        let tall = iced::Size::new(180.0, 48.0);
++        assert_eq!(slot_size(password, short), password);
++        assert_eq!(slot_size(password, tall).height, 48.0);
++        assert_eq!(slot_size(password, tall).width, 200.0);
 +    }
 +}
