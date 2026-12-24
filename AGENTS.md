@@ -10,6 +10,7 @@ Personal configs and small system scripts. Prefer the smallest publishable diff;
 | `bash/`, `mpv/`, `cosmic-de/`, … | Published configs + package `README.md` (not auto-installed) |
 | `Kimax_BS-U35WF/` | Firmware skill + `backup/` (router archive) + `infra_replica/` (LAN sync install) |
 | `xiaomi_15c/` | Redmi 15C (`dew`) post-flash skill: host check, debloat, F-Droid APKs, app lists |
+| `skills/` | Personal agent skills; `skills/Makefile` links/unlinks one skill into `~/.agents/skills` |
 | `etc/` | Templates installed under `/etc` by `bin/*` helpers |
 | `_staged/` | Gitignored inbox of raw copies to inspect — not the publish target |
 
