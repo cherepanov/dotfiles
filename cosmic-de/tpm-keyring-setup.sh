@@ -46,7 +46,13 @@ signed_kver() {
 }
 
 kernel_is_signed() {
-  dpkg-query -W -f '${Status}' "linux-image-$(uname -r)" 2>/dev/null | grep -q 'install ok installed'
+  local img="/boot/vmlinuz-$(uname -r)"
+  # Package name is the wrong test here: this machine boots MOK-signed
+  # linux-image-unsigned-* images. sbverify --list exits 0 with no signature,
+  # so only a printed signature line counts.
+  [[ -e "$img" ]] || return 1
+  command -v sbverify >/dev/null || return 1
+  sbverify --list "$img" 2>/dev/null | grep -q '^signature '
 }
 
 sb_enabled() {

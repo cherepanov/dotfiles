@@ -146,10 +146,10 @@ Fingerprint login on COSMIC leaves the GNOME keyring locked, because the finger 
 
 Re-run after each reboot until it launches the installer. On `Let the reader try 3 times…?` type `n`, or fingerprint leaves `common-auth` and the greeter falls back to a password. The lock screen stays on the finger for 5 tries and 30 seconds each; the commands are in `tpm-keyring-unlock.md`.
 
-If fingerprint login works but the **keyring password** returns after a Secure Boot / MOK change, PCR 7 drifted — re-seal:
+If fingerprint login works but the **keyring password** returns after a Secure Boot / MOK / UEFI dbx change, PCR 7 drifted — re-seal. A fwupd dbx install marked Failed with `expected … and got (null)` can still have updated firmware; details are in `tpm-keyring-unlock.md`. This machine’s checkout is `~/opt/tpm-keyring-unlock`:
 
 ```bash
-~/dotfiles/cosmic-de/tpm-keyring-reseal.sh
+TPM_KEYRING_REPO="$HOME/opt/tpm-keyring-unlock" ~/dotfiles/cosmic-de/tpm-keyring-reseal.sh
 ```
 
 ## Already elsewhere in this repo
@@ -188,7 +188,7 @@ cp -a ~/dotfiles/cosmic-de/shortcuts/custom \
 4. **Caps Lock** becomes layout toggle (`grp:caps_toggle`); it is no longer Caps Lock. Cosmic Settings may overwrite `xkb_config` if you change Input Devices later.
 5. **KDE Connect** Flatpak needs the panel applet added manually once; `sshfs` is required for Browse Device.
 6. **`intel-lpmd`** is optional system package docs only — no installer here.
-7. **TPM keyring unlock** needs Secure Boot and a signed kernel. Answering yes to the upstream "3 times" prompt removes fingerprint from `common-auth`. See `tpm-keyring-unlock.md`.
+7. **TPM keyring unlock** needs Secure Boot and a signed kernel. Answering yes to the upstream "3 times" prompt removes fingerprint from `common-auth`. A later UEFI dbx update moves PCR 7 and brings the keyring prompt back. See `tpm-keyring-unlock.md`.
 8. **cosmic-switch-less** (Alt+Tab overlay) lives under `~/opt/cosmic-switch-less-*` + `~/.local/bin`; third-party binary, not vendored.
 9. **Patched cosmic-osd** pins `c8d86ac`. **Patched cosmic-settings** pins `33991c1`. Both install to `~/.local/bin`. The installed PPA `cosmic-osd` is still `3d8f746`; the local override is built from current master so the fingerprint patch keeps the later polkit fixes. A later upstream bump needs the matching patches rebased; the new-event checklist is in `osd/EVENTS.md`. osd install writes `show_keyboard_layout_osd=false` only when that key is missing.
 

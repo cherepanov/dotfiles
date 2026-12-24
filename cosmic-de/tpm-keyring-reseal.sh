@@ -4,6 +4,7 @@
 #
 # Symptom: fingerprint login works, then the keyring password prompt returns.
 # Journal: policy check failed / tpm-keyring-unseal … exit 1
+# Also after a UEFI dbx update (fwupd may still label that install Failed).
 #
 #   ~/dotfiles/cosmic-de/tpm-keyring-reseal.sh
 
@@ -27,7 +28,8 @@ main() {
   [[ -e /dev/tpmrm0 ]] || die "no /dev/tpmrm0 — enable the TPM in firmware"
   id -nG | grep -qw tss || die "user is not in group tss — log out/in after: sudo usermod -aG tss \$USER"
   sb_enabled || die "Secure Boot is off — turn it on before sealing (PCR 7 must match login)"
-  [[ -x "$HELPER" ]] || die "missing $HELPER — run tpm-keyring-setup.sh first"
+  # Helper is root-only (0700). The user cannot -x it; greetd and the probe use root.
+  [[ -e "$HELPER" ]] || die "missing $HELPER — run tpm-keyring-setup.sh first"
   [[ -x "$SEAL" ]] || die "missing $SEAL — clone tpm-keyring-unlock into $REPO"
   [[ -t 0 ]] || die "run this from a terminal (seal.sh reads the password interactively)"
 

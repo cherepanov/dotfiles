@@ -12,7 +12,7 @@ This matches the machine the script was written for: ThinkPad P16s Gen 3, Ubuntu
 |------|----------------|
 | Unsigned kernel (`linux-image-unsigned-*`) | Point GRUB at the newest signed `linux-image-*` kernel. Same `xe.force_probe=7d55` command line. Reboot with Secure Boot still off. |
 | Signed kernel, Secure Boot off | Check the iGPU is on `xe`, print the firmware clicks, reboot into ThinkPad Setup. |
-| Signed kernel, Secure Boot on | Clone `~/tpm-keyring-unlock` and start its `install.sh`. |
+| Signed kernel, Secure Boot on | Clone the upstream repo and start its `install.sh`. Setup defaults to `~/tpm-keyring-unlock`. This machine’s checkout is `~/opt/tpm-keyring-unlock`. |
 
 The first GRUB edit saves the previous defaults as `/etc/default/grub.bak-tpm-keyring-setup`.
 
@@ -82,7 +82,7 @@ The session lock runs `cosmic-greeter` as the logged-in user. `/usr/local/sbin/t
 
 The password is sealed to **PCR 7** (Secure Boot state). Anything that changes that measurement invalidates the seal. Fingerprint login still works; the keyring prompt comes back because unseal fails.
 
-Seen on this machine after an SB/MOK change:
+Seen on this machine after an SB/MOK change, and again after a UEFI dbx update:
 
 ```text
 pam_tpm_keyring_authtok: PAM_AUTHTOK not set yet, attempting TPM keyring unseal
@@ -90,14 +90,41 @@ Esys_Unseal … policy check failed (0x99D)
 tpm-keyring-unseal helper produced no usable output (exit 1)
 ```
 
-Typical causes: Restore Factory Keys, enroll/remove a MOK, shim/grub or firmware Secure Boot DB change. Ordinary boots of a kernel still signed by the same enrolled key usually do **not** move PCR 7.
+Typical causes: Restore Factory Keys, enroll/remove a MOK, shim/grub or firmware Secure Boot DB/dbx change. Ordinary boots of a kernel still signed by the same enrolled key leave PCR 7 unchanged.
+
+A password login still unlocks the keyring, so the prompt can wait until the next fingerprint login.
+
+### UEFI dbx update
+
+fwupd can install a Microsoft dbx update that lands on the next reboot. PCR 7 measures dbx, so the seal from before that reboot fails.
+
+Seen here on 22–23 Dec 2026: dbx `20250902` → `20260707`. After the 22 Dec reboot, firmware dbx grew from 431 hashes to 445, including `2ea557c4…` (the 20260707 device checksum). The 18 Dec seal then failed at the 23 Dec fingerprint login. The 22 Dec login was a password, which hid the prompt.
+
+fwupd history can still record the install as failed:
+
+```text
+Update State:       Failed
+Update Error:       failed to run update on reboot: expected 20260707 and got (null)
+```
+
+That is a fwupd version-check miss. `fwupdmgr get-devices` showing UEFI dbx `20260707` means the revocations landed. Re-seal after that reboot.
+
+```bash
+fwupdmgr get-history
+fwupdmgr get-devices
+journalctl -b -g 'policy check failed|keyring auto-unlock'
+```
 
 ### Restore
 
+Setup treats the running kernel as signed when `/boot/vmlinuz-$(uname -r)` has a PE signature. A MOK-signed `linux-image-unsigned-*` image counts. The reseal helper stays root-only, so the restore script checks that the file exists.
+
+This machine’s upstream checkout is `~/opt/tpm-keyring-unlock`. The scripts still default to `~/tpm-keyring-unlock`:
+
 ```bash
-~/dotfiles/cosmic-de/tpm-keyring-reseal.sh
+TPM_KEYRING_REPO="$HOME/opt/tpm-keyring-unlock" ~/dotfiles/cosmic-de/tpm-keyring-reseal.sh
 ```
 
 Checks Secure Boot, shows current PCR 7, probes `tpm-keyring-unseal`, then runs upstream `bin/seal.sh`. Type the GNOME login keyring password (usually the login password). Log out and back in with a finger.
 
-Equivalent one-liner if the probe is unnecessary: `~/tpm-keyring-unlock/bin/seal.sh`.
+Equivalent one-liner if the probe is unnecessary: `~/opt/tpm-keyring-unlock/bin/seal.sh`.
