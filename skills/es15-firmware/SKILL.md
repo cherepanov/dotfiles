@@ -39,7 +39,7 @@ Pass `--sver` to `status.py` once the user reads the OLED, so `vs_latest` can be
 
 ## If status misses the tool
 
-Load [references/troubleshoot.md](references/troubleshoot.md). For DFU entry, Linux mount, and `.ERR` retries, use [references/flash.md](references/flash.md).
+Load [references/troubleshoot.md](references/troubleshoot.md). For DFU entry, Linux mount, and `.ERR` retries, use [references/flash.md](references/flash.md). The short posted notice is [NOTICE.md](NOTICE.md).
 
 ## Scripts
 
