@@ -1,6 +1,8 @@
 # Install or remove one skill at a time:
 #   make link-pinecil-firmware
 #   make unlink-pinecil-firmware
+#   make link-es15-firmware
+#   make unlink-es15-firmware
 #   make link SKILL=pinecil-firmware
 #   make unlink SKILL=pinecil-firmware
 
