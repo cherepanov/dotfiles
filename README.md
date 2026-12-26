@@ -12,6 +12,7 @@ Personal configs and small system scripts.
 | `cosmic-de/` | Ubuntu COSMIC install + shortcuts import (+ README; lid/tb stay in `bin/`/`etc/`; optional TPM keyring guide; patched `cosmic-osd` under `osd/`, event list in `osd/EVENTS.md`; patched `cosmic-settings` under `settings/`). |
 | `Kimax_BS-U35WF/` | OpenWrt full-backup script for Kimax BS-U35WF (+ README). |
 | `xiaomi_15c/` | Redmi 15C (`dew`) HyperOS post-flash setup skill + scripts (+ README). |
+| `inference/arc/` | Intel Arc iGPU LLM setup (llama.cpp SYCL, OpenVINO) and model launcher (+ README). |
 | `skills/` | Personal agent skills (+ Makefile to symlink/unsymlink one skill into `~/.agents/skills`). |
 | `etc/` | Templates installed under `/etc` by `bin/*` helpers. |
 | `patches/` | Diffs applied by `bin/` installers. |
